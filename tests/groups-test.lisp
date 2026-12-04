@@ -104,6 +104,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (= (length names) 56) (format nil "~D tools" (length names)))
     ;; 0.4.1 sent 36.8 KB for 63 tools; half of that at most
     (ok (<= bytes 18400) (format nil "catalog ~D bytes" bytes))
-    (ok (<= (length instructions) 1700) (format nil "instructions ~D chars" (length instructions)))
-    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true"))
+    ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
+    (ok (<= (length instructions) 1750) (format nil "instructions ~D chars" (length instructions)))
+    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"))
       (ok (search part instructions) part))))
