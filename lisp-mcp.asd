@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.7.6"
+  :version "0.7.7"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "egao1980"
   :license "MIT"
@@ -11,7 +11,9 @@
                (:version "process-protocol" "0.4.1")
                (:version "process-backend-uiop" "0.3.4")
                (:version "mcp-protocol" "0.3.1")
-               (:version "mcp-backend-stdio" "0.2.0"))
+               (:version "mcp-backend-stdio" "0.2.0")
+               ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
+               (:version "cl-stack-pathlib" "0.4.0"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
@@ -39,7 +41,7 @@
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")))
 
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "rove")
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")

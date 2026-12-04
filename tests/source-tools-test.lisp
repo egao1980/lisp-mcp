@@ -147,7 +147,7 @@ goes after the closing parens."
     (ok (search "(frob 2)" (uiop:read-file-string (merge-pathnames "src/demo.lisp" root))))
     (multiple-value-bind (text error)
         (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () 0)"
-              "expected_hash" "stale")
+              "expected_hash" "0000000000000000")
       (ok error)
       (ok (search "re-read" text)))
     (call "edit-insert" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun added () :ok)")
@@ -188,7 +188,7 @@ goes after the closing parens."
       (ok (search ";;; Five sections" (call "source-read" "path" "c.lisp" "locator" "comment:3")))
       (multiple-value-bind (text error-p)
           (call "edit-replace" "path" "c.lisp" "locator" "line:3" "code" ";;; Four sections"
-                "expected_hash" "stale")
+                "expected_hash" "0000000000000000")
         (ok error-p "the hash guard holds")
         (ok (search "changed since it was read" text)))
       (multiple-value-bind (text error-p) (call "edit-replace" "path" "c.lisp" "locator" "comment:3" "code" ";;; Four sections")
@@ -272,3 +272,58 @@ goes after the closing parens."
       (multiple-value-bind (msg error) (op "op" "wrap")
         (ok error "wrap needs a locator")
         (ok (search "locator" msg))))))
+
+(defun file-digest (path)
+  (cl-stack-pathlib:octets-hash (alexandria:read-file-into-byte-vector path)))
+
+(deftest sha256-expected-hash
+  (with-project (root)
+    (let* ((path (write-project-file root "src/demo.lisp" *demo*))
+           (digest (file-digest path)))
+      ;; the whole-file digest of the unchanged file: the edit applies
+      (multiple-value-bind (text error)
+          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                "code" "(defun caller () (frob 3))" "expected_hash" digest)
+        (ok (not error) text)
+        (ok (search "(frob 3)" (alexandria:read-file-into-string path))))
+      ;; upper-case hex is the same digest
+      (multiple-value-bind (text error)
+          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                "code" "(defun caller () (frob 4))" "dry_run" t
+                "expected_hash" (concatenate 'string "sha256:" (string-upcase (subseq (file-digest path) 7))))
+        (ok (not error) text))
+      ;; the old digest after the file changed: a real mismatch, by its kind
+      (multiple-value-bind (text error)
+          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                "code" "(defun caller () (frob 5))" "expected_hash" digest)
+        (ok error)
+        (ok (search (format nil "src/demo.lisp changed since it was read: its whole-file sha256 is now ~A, expected_hash was ~A."
+                            (file-digest path) digest)
+                    text)
+            text)
+        (ok (search "The form now reads (path:3)" text))
+        (ok (search "(frob 3)" (alexandria:read-file-into-string path)) "nothing written"))
+      ;; malformed hashes are not stale files
+      (dolist (bad (list "stale" "0000" "sha256:abc" "md5:0123456789abcdef"
+                         (concatenate 'string "sha256:" (make-string 64 :initial-element #\g))))
+        (multiple-value-bind (text error)
+            (call "edit-delete" "path" "src/demo.lisp" "locator" "defun caller" "expected_hash" bad)
+          (ok error bad)
+          (ok (search (format nil "expected_hash ~S is not a file hash" bad) text) text)
+          (ok (search "sha256:<64 hex>" text))
+          (ok (not (search "changed since it was read" text)) bad)))
+      (ok (search "defun caller" (alexandria:read-file-into-string path)) "nothing deleted")
+      ;; source-read's hash still works, and so does a sha256 for move's target
+      (let* ((check (call "source-check" "path" "src/demo.lisp" "rules" "none"))
+             (hash (string-right-trim '(#\) #\Newline) (subseq check (+ 5 (search "hash " check))))))
+        (multiple-value-bind (text error)
+            (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                  "code" "(defun caller () (frob 6))" "expected_hash" hash)
+          (ok (not error) text)))
+      (let ((other (write-project-file root "src/other.lisp" (format nil "(in-package #:demo)~%~%(defun z () 0)~%"))))
+        (multiple-value-bind (text error)
+            (call "edit-structure" "op" "move" "path" "src/demo.lisp" "locator" "defun caller"
+                  "target_path" "src/other.lisp" "target_locator" "defun z"
+                  "expected_hash" (file-digest path) "target_expected_hash" (file-digest other))
+          (ok (not error) text)
+          (ok (search "defun caller" (alexandria:read-file-into-string other))))))))

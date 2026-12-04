@@ -19,12 +19,13 @@
         text
         (format nil "~{~A~%~}… (~D more lines)" (subseq lines 0 count) (- (length lines) count)))))
 
-(defun stale-hint (condition parsed name node args)
+(defun stale-hint (parsed name node args &key actual expected (kind "hash"))
   "Message for a stale expected_hash: whether the edit looks already applied,
-and the form as it now reads, so the retry needs no re-read."
+and the form as it now reads, so the retry needs no re-read. KIND names the
+hash compared (source-read's hash or the whole file's sha256)."
   (with-text (s)
-    (format s "~A changed since it was read: its hash is now ~A, expected_hash was ~A."
-            name (src:stale-source-actual condition) (src:stale-source-expected condition))
+    (format s "~A changed since it was read: its ~A is now ~A, expected_hash was ~A."
+            name kind actual expected)
     (let ((code (arg-string args "code")))
       (when (and code (plusp (length (squeeze-space code)))
                  (search (squeeze-space code) (squeeze-space (src:source-string (src:parsed-source-text parsed)))))
@@ -33,6 +34,46 @@ and the form as it now reads, so the retry needs no re-read."
       (format s "~%The form now reads (~A):~%~A" (path-string node) (first-lines (src:node-text node) 40)))
     (format s "~%If that is still the form you mean, retry with expected_hash ~A; otherwise re-read it with source-read.~%"
             (src:parsed-source-hash parsed))))
+
+;;; expected_hash takes two forms: source-read's 16-hex file hash (FNV-1a of
+;;; the text, lisp-source-protocol's TEXT-HASH) and the whole-file
+;;; "sha256:<64 hex>" digest that agent-tools' read / write / edit return
+;;; (cl-stack-pathlib's OCTETS-HASH of the file's bytes). A sha256 digest means
+;;; what it means to agent-tools: it matches the file's bytes on disk.
+
+(defun hex-digits-p (string &key (start 0))
+  (and (< start (length string))
+       (every (lambda (c) (digit-char-p c 16)) (subseq string start))))
+
+(defun sha256-digest-p (hash)
+  (and (= (length hash) 71)
+       (string-equal "sha256:" hash :end2 7)
+       (hex-digits-p hash :start 7)))
+
+(defun file-sha256 (path)
+  "The whole file's \"sha256:<64 hex>\" digest, as agent-tools' read gives it."
+  (fs:octets-hash (alexandria:read-file-into-byte-vector path)))
+
+(defun expected-source-hash (given parsed name node args)
+  "GIVEN (an expected_hash argument) as the source hash COMMIT-PLAN checks, or
+NIL for none. A sha256 digest is compared with the file on disk: a match
+stands for the file's current source hash, a mismatch is a stale file. Any
+other form is a BAD-ARGUMENT that says which forms are taken."
+  (let ((hash (and given (string-trim '(#\Space #\Tab #\Newline #\Return) given))))
+    (cond ((or (null hash) (zerop (length hash))) nil)
+          ((and (= (length hash) 16) (hex-digits-p hash)) (string-downcase hash))
+          ((sha256-digest-p hash)
+           (let ((path (src:parsed-source-path parsed))
+                 (digest (string-downcase hash)))
+             (let ((actual (file-sha256 path)))
+               (unless (string= digest actual)
+                 (error 'bad-argument
+                        :message (stale-hint parsed name node args
+                                             :kind "whole-file sha256" :actual actual :expected hash)))
+               (src:text-hash (alexandria:read-file-into-string path :external-format :utf-8)))))
+          (t (error 'bad-argument
+                    :message (format nil "expected_hash ~S is not a file hash. Pass the 16-hex-digit hash from source-read, or the whole-file sha256:<64 hex> digest from read; re-read ~A for either.~%"
+                                     given name))))))
 
 (defun changed-top-level-forms (plan result)
   "Top-level forms of RESULT's new text that the edits of PLAN wrote into."
@@ -72,10 +113,19 @@ when there is no image. Stops at a debugger entry."
   "Write PLAN (or show it, with dry_run) and render the result. A stale hash
 becomes a BAD-ARGUMENT with a retry hint; compile=true appends compiler notes."
   (let* ((parsed (src:edit-plan-parsed plan))
+         (given (arg-string args hash-arg))
+         (expected (expected-source-hash given parsed name node args))
          (result (handler-bind ((src:stale-source
-                                  (lambda (c) (error 'bad-argument :message (stale-hint c parsed name node args)))))
+                                  (lambda (c)
+                                    (error 'bad-argument
+                                           :message (stale-hint parsed name node args
+                                                                :actual (src:stale-source-actual c)
+                                                                ;; what the caller passed, not its translation
+                                                                :expected (if (equal expected (src:stale-source-expected c))
+                                                                              given
+                                                                              (src:stale-source-expected c)))))))
                    (src:commit-plan plan :dry-run (arg-bool args "dry_run")
-                                         :expected-hash (arg-string args hash-arg)))))
+                                         :expected-hash expected))))
     ;; the write may land in the same second with the same length
     (forget-source (src:parsed-source-path parsed))
     (with-text (s)

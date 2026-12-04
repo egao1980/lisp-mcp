@@ -79,7 +79,7 @@
                   (string-right-trim '(#\) #\Newline) (subseq check (+ 5 (search "hash " check)))))))
       (multiple-value-bind (text error)
           (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
-                "code" "(defun caller () (frob 2))" "expectedHash" "0000")
+                "code" "(defun caller () (frob 2))" "expectedHash" "0000000000000000")
         (ok error "camelCase expectedHash is honoured")
         (ok (search "may already be applied" text))
         (ok (search "The form now reads (path:3)" text))

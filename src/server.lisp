@@ -4,7 +4,7 @@
   '((:source "SOURCE (read only, never evaluates): source-outline, source-read (form + file hash), source-check (reader errors, imbalances with fix, lint), source-find-*.")
     (:source-image " live=true adds the image's answer.")
     (:edit "
-EDIT (structural, never unbalanced; the only way to write .lisp): edit-replace / -insert / -delete; edit-structure op wrap (head) | splice | raise | slurp / barf (direction) | transpose | move (target_locator, target_path) | repair (index); edit-rename-symbol, edit-add-export, edit-new-file. Locator: \"defun foo\", \"defmethod m (c t)\", \"path:0.2.1\" (child indices), \"line:12[:col]\", \"offset:N\", \"hash:H\", \"comment:N[-M]\". Pass expected_hash from source-read (a stale one shows the form and hash now); dry_run shows the diff. Code is re-indented.")
+EDIT (structural, never unbalanced; the only way to write .lisp): edit-replace / -insert / -delete; edit-structure op wrap (head) | splice | raise | slurp / barf (direction) | transpose | move (target_locator, target_path) | repair (index); edit-rename-symbol, edit-add-export, edit-new-file. Locator: \"defun foo\", \"defmethod m (c t)\", \"path:0.2.1\" (child indices), \"line:12[:col]\", \"offset:N\", \"hash:H\", \"comment:N[-M]\". Pass expected_hash from source-read, or the sha256:<64 hex> one from read (a stale one shows the form and hash now); dry_run shows the diff. Code is re-indented.")
     (:edit-image " compile=true appends the image's notes.")
     (:repl "
 LIVE (Swank/Slynk image, separate process): repl-spawn or repl-connect, then repl-eval / repl-compile / repl-load-system / repl-run-tests.")
