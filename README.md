@@ -16,6 +16,7 @@ lisp-mcp --root ~/src/my-project         # stdio
 lisp-mcp --transport http --port 3000    # Streamable HTTP (loads lisp-mcp/http)
 lisp-mcp --spawn swank                   # start with a fresh SBCL+Swank image attached
 lisp-mcp --attach 127.0.0.1:4005         # or attach to your running SLIME / Sly (--backend slynk)
+lisp-mcp --spawn python                  # or start with a Python session (node, shell, powershell)
 lisp-mcp --tools code                    # only some tool groups (see Tool groups)
 ```
 
@@ -50,7 +51,7 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 17 KB for all 56 tools (0.4.1: 35 KB for 63). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 18.7 KB for all 57 tools (0.4.1: 35 KB for 63). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
@@ -58,7 +59,7 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 
 - **source:** `source-outline`, `source-read`, `source-check`, `source-find-definitions`, `source-find-references`, `source-packages`
 - **edit:** `edit-replace`, `edit-insert`, `edit-delete`, `edit-structure`, `edit-rename-symbol`, `edit-add-export`, `edit-new-file`
-- **repl:** `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `repl-interrupt`, `repl-output`, `repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-macroexpand`, `repl-xref`, `repl-find-definitions`, `repl-threads`, `repl-channel-open`, `repl-channel-list`, `repl-channel-close`
+- **repl:** `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `repl-interrupt`, `repl-output`, `repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-macroexpand`, `repl-xref`, `repl-find-definitions`, `repl-threads`, `repl-trace`, `repl-channel-open`, `repl-channel-list`, `repl-channel-close`
 - **debugger:** `debug-state`, `debug-backtrace`, `debug-frame-locals`, `debug-frame-source`, `debug-eval-in-frame`, `debug-step`, `debug-invoke-restart`, `debug-return-from-frame`, `debug-restart-frame`
 - **inspector:** `inspect`, `inspect-part`, `inspect-action`, `inspect-back`, `inspect-condition`, `inspect-frame-var`, `inspect-history`
 - **output:** `output-read`
@@ -90,6 +91,39 @@ Locators: `defun foo`, `defmethod print-object (my-class t)`, `path:0.2.1`, `lin
 
 **Channels (Slynk).** `repl-channel-open` starts another REPL in the image with its own thread, package and value history. `repl-eval` with `channel` prints each value with its `#v<entry>:<index>` reference, which later code can use; `inspect-history` inspects one.
 
+## Sessions that are not Lisp (0.8.0)
+
+The image tools also drive Python, Node.js (or a browser page), a shell and PowerShell. They use the same `repl-protocol` API (0.4.1) through its other backends.
+
+| `backend` | Needs | System | `repl-spawn` | `repl-connect` |
+|-----------|-------|--------|--------------|----------------|
+| `swank`, `slynk` | SBCL (`ros`) | comes with lisp-mcp | yes | `port` |
+| `python` | `python3` 3.9+ | [`repl-backend-python`](https://github.com/egao1980/repl-backend-python) | yes; `command` picks the interpreter (`uv run python`) | `port` + `token` of a running helper |
+| `node` | `node` | [`repl-backend-cdp`](https://github.com/egao1980/repl-backend-cdp) | yes | `url`: the `ws://…` URL that `node --inspect` prints |
+| `page` | Chrome, Chromium or Edge with `--remote-debugging-port` | same | no | `url`: the page's or the browser's `ws://…` URL |
+| `shell` | bash, zsh or sh | [`repl-backend-shell`](https://github.com/egao1980/repl-backend-shell) | yes; `program` picks the shell (`zsh`, `sh`, a path) | no |
+| `powershell` | `pwsh` 7, or Windows PowerShell 5.1 | [`repl-backend-powershell`](https://github.com/egao1980/repl-backend-powershell) | yes; `command` picks the program | `port` + `token` |
+
+- **The four systems are optional.** lisp-mcp does not depend on them. It looks one up when a call asks for it and loads it then. When it is not installed, the tool error names the system. Install it next to lisp-mcp (with cl-repo: an install root, as `swank` and `slynk` are).
+- **Capabilities.** A runtime does what it can. `repl-list` (and `repl://connections`) shows language, implementation, version, context and the capability list of each connection. A tool the runtime cannot do answers a tool error such as `repl-xref needs the capability xref, which python-1 (python) does not have. It offers: eval, output, …`.
+- **`context`.** Tools that take `package` also take `context`: a package in Lisp, a module in Python, an execution context in JavaScript, a directory in a shell, a module or a directory in PowerShell. It holds for that one call.
+- **Errors.** Python, Node.js and PowerShell 7 stop at an error like a Lisp image: `repl-eval` returns the debugger state, and `debug-backtrace`, `debug-frame-locals`, `debug-eval-in-frame` and `debug-invoke-restart` work on it. A shell has no debugger: the value of `repl-eval` is the exit status.
+- **`repl-trace`.** `{"function": "add"}` traces one function, no `function` traces everything where the runtime can, `"on": false` stops. Python, Node.js, shells and PowerShell send trace entries as events; they come back under `Trace:` with the next result of that connection (the last 200). In a Lisp image this is `cl:trace`, and the entries are in the evaluation's output.
+- **Lisp only.** `repl-run-tests` (it runs `asdf:test-system`), `repl-compile` with a `locator`, `live: true` on the source tools and `compile: true` on the edit tools. On another session they say so. `repl-compile` without a locator checks and loads the whole file in any runtime, and `repl-load-system` imports a module or loads a script.
+- **Backend floors.** Python needs `repl-backend-python` 0.1.2 or newer, Node.js and a page `repl-backend-cdp` 0.1.1 or newer. An older one is refused with a tool error that names both versions. Before those versions a read tool could run code: a Python look-up imported a `context` module that was not loaded, and a Node.js look-up evaluated its name as an expression.
+- **Read tools that can run user code.** The look-up tools (`repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-find-definitions`, `repl-macroexpand`) are read tools: they carry `readOnlyHint` and never ask. On a Lisp image they read. On the other runtimes some of them can run code the session already holds (never code given in the call). As measured with the backend versions named:
+
+  | Runtime (backend) | What a read tool can run |
+  |---|---|
+  | Python (`repl-backend-python` 0.1.2) | No import: a `context` that is not loaded is a tool error. A dotted name is resolved with `getattr`, so a property or `__getattr__` on the way runs (`repl-describe`, `-documentation`, `-arglist`, `-find-definitions`). `repl-describe` prints the value with `repr` (`__repr__`). `repl-complete` on `obj.` calls `__dir__` and `__getattr__`. `repl-arglist` reads `__signature__`. `repl-apropos` runs nothing. |
+  | Node.js, page (`repl-backend-cdp` 0.1.1) | `symbol` and the part of `prefix` before the last dot must be a name path (`a.b.c`); an expression is a tool error and nothing is sent. The name is read with V8's side-effect check on: a getter or proxy trap that would change something is a tool error ("getting X would run code"), and a proxy is refused. A getter that changes nothing still runs. An object is described without calling its getters. `repl-apropos` and a prefix without a dot read global names only. |
+  | bash, zsh, sh (`repl-backend-shell` 0.2.0) | `context` is entered in a subshell with the builtin `cd`: a `cd` function, `chpwd`, `PROMPT_COMMAND` and an `EXIT` trap do not run, and the session's directory does not change. A `DEBUG` trap the session set runs on every look-up (in zsh an `ERR` trap too). bash look-ups call `type`, `help` and `compgen` by name, zsh ones `sort`: a session function with that name runs instead. `repl-macroexpand` expands variables and globs in a subshell and refuses command substitution. |
+  | PowerShell (`repl-backend-powershell` 0.1.0) | `context` never imports. `repl-find-definitions`, `repl-describe`, `repl-documentation` and `repl-arglist` on a command of a module that is installed and not loaded make PowerShell auto-load the module (its code runs). `repl-describe` of a variable and `repl-complete` past a `ScriptProperty` (`$o.Boom.`) run the property's script. `repl-complete` on a parameter value runs a registered argument completer. `repl-apropos` and `repl-complete` on a command name run nothing. |
+
+  `inspect` with code, `repl-eval` and the other code tools run code by design and are write tools. A caller that treats read tools as safe (an observe mode, auto-approval) should keep that in mind for sessions that are not Lisp.
+- **`repl-connect` to a page needs the full `ws://` URL.** Host and port alone are not enough for the inspector.
+- **No per-connection tool list yet.** Every image tool is listed whatever is connected. Hiding tools by capability is a rules problem for `logic-protocol` / `policy-protocol` ([#43](https://github.com/egao1980/lisp-mcp/issues/43)).
+
 ## Resources and notifications
 
 | URI | Content |
@@ -106,13 +140,24 @@ Output from other threads of a spawned image goes to the image's own log, not to
 
 ## Agent tool source (lisp-mcp/agent)
 
-`lisp-mcp/agent` (0.7.0) offers the same tools to an `ai-agent-protocol` agent in-process, with no MCP hop: `(make-lisp-tools :root dir)` is a tool source. Code-taking tools get permission resources from `lisp-mcp:form-resources`, a static scanner (`lisp:pure`, `lisp:reads`, `lisp:defines`, `lisp:mutates`, `lisp:package`, `lisp:io`, `lisp:read-eval`, `lisp:calls`, `lisp:*`); `:mode :observe` is a read-only image mode. Image events (H4b): a debugger entry outside a tool call (a background thread, a timer) and the end of a detached job become `image-event`s, queued on the source and passed to `:on-image-event`; `post-image-events` puts them into an agent run's inbox as `<lisp-image-event>` user turns, and the agent answers with `debug-invoke-restart` under the same `restart:<name>` rules. Spec: [cl-stack lisp-agent-tools.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/lisp-agent-tools.md).
+`lisp-mcp/agent` (0.8.0) offers the same tools to an `ai-agent-protocol` agent in-process, with no MCP hop: `(make-lisp-tools :root dir)` is a tool source. Code-taking tools get permission resources from `lisp-mcp:form-resources`, a static scanner (`lisp:pure`, `lisp:reads`, `lisp:defines`, `lisp:mutates`, `lisp:package`, `lisp:io`, `lisp:read-eval`, `lisp:calls`, `lisp:*`); `:mode :observe` is a read-only image mode. Image events (H4b): a debugger entry outside a tool call (a background thread, a timer) and the end of a detached job become `image-event`s, queued on the source and passed to `:on-image-event`; `post-image-events` puts them into an agent run's inbox as `<lisp-image-event>` user turns, and the agent answers with `debug-invoke-restart` under the same `restart:<name>` rules. Spec: [cl-stack lisp-agent-tools.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/lisp-agent-tools.md).
+
+**Other runtimes through the tool source (0.8.0).** `repl-spawn {"backend": "python"}` (or `node`, `shell` with `program`, `powershell`) works as in the server, with the same capability errors, `context`, `repl-list` and `repl-trace`. Permissions differ, because code for such a session is not Lisp and the form scanner cannot read it:
+
+- `repl-eval`, `debug-eval-in-frame`, `debug-return-from-frame` and `inspect` with code give one resource, `<language>:eval` (`python:eval`, `javascript:eval`, `shell:eval`, `powershell:eval`). It is never observe-safe: such a call always asks, and `:mode :observe` refuses it.
+- `repl-load-system` gives `<language>:load:<name>`; `repl-compile` gives the file and `<language>:eval`.
+- `repl-spawn` gives `image:spawn` for Swank and Slynk and `image:spawn:<backend>` for the others; `repl-connect` with a `url` gives `image:<url>`.
+- `repl-trace` is an approval tool.
+- The look-up tools give no resource and do not ask, also on these sessions. See "Read tools that can run user code" above for what they can still touch.
+- An error stop inside a tool call is that call's result, as in a Lisp image. A detached job's end is a `:job` image event.
 
 ## Test
 
 ```bash
 cl-repo test   # spawns SBCL+Swank and SBCL+Slynk images
 ```
+
+The runtime tests (`tests/runtimes-test.lisp`) spawn Python, Node.js, bash, zsh and PowerShell through the tool handlers. Each runs when its program is on `PATH` and its backend system is installed, and is skipped with the reason otherwise. They print every call and its answer.
 
 The suite covers every layer in process, both transports end to end (stdio stream, HTTP app with SSE), resources, progress and log notifications, and live sessions against both backends.
 

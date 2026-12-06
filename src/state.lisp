@@ -27,11 +27,55 @@ drops hints, long backtraces, diffs of written edits and passing test lines.")
                      (connection-name c)))))
 
 (define-condition no-connection (lisp-mcp-error) ()
-  (:report "No live image: call repl-spawn (fresh SBCL) or repl-connect (running Swank/Slynk server) first"))
+  (:report "No live image: call repl-spawn (fresh SBCL; or backend python, node, shell, powershell) or repl-connect (running server) first"))
 
 (define-condition bad-argument (lisp-mcp-error)
   ((message :initarg :message :reader bad-argument-message))
   (:report (lambda (c s) (write-string (bad-argument-message c) s))))
+
+(define-condition backend-missing (lisp-mcp-error)
+  ((runtime :initarg :runtime :reader backend-missing-runtime)
+   (system :initarg :system :reader backend-missing-system
+           :documentation "The repl-protocol backend system of the runtime.")
+   (missing :initarg :missing :initform nil :reader backend-missing-dependency
+            :documentation "A system it needs that was not found, when that is what failed.")
+   (floor :initarg :floor :initform nil :reader backend-missing-floor
+          :documentation "The oldest version this server drives, when the installed one is older.")
+   (found :initarg :found :initform nil :reader backend-missing-found
+          :documentation "The installed version, when it is older than the floor."))
+  (:report (lambda (c s)
+             (if (backend-missing-floor c)
+                 (format s "Backend ~A needs the system ~A ~A or newer; ~A is installed. Install the newer one next to lisp-mcp and call again."
+                         (backend-missing-runtime c) (backend-missing-system c)
+                         (backend-missing-floor c) (backend-missing-found c))
+                 (format s "Backend ~A needs the system ~A, which is not installed where this server finds systems~@[ (its dependency ~A is missing)~]. Install ~A next to lisp-mcp (a cl-repo install root: the launcher's :with list) and call again."
+                         (backend-missing-runtime c) (backend-missing-system c)
+                         (backend-missing-dependency c) (backend-missing-system c)))))
+  (:documentation "0.8.0: the non-Lisp runtimes are optional systems, looked up when asked for."))
+
+(define-condition capability-missing (lisp-mcp-error)
+  ((tool :initarg :tool :reader capability-missing-tool)
+   (operation :initarg :operation :reader capability-missing-operation
+              :documentation "What REPL-NOT-SUPPORTED named: a protocol function or a capability.")
+   (capability :initarg :capability :initform nil :reader capability-missing-capability
+               :documentation "The repl-protocol capability keyword, or NIL when the operation has none.")
+   (connection :initarg :connection :initform nil :reader capability-missing-connection
+               :documentation "Connection name, or NIL.")
+   (language :initarg :language :initform nil :reader capability-missing-language)
+   (offered :initarg :offered :initform '() :reader capability-missing-offered
+            :documentation "Capability keywords the connection has.")
+   (cause :initarg :cause :initform nil :reader capability-missing-cause))
+  (:report (lambda (c s)
+             (let ((who (format nil "~:[this connection~;~:*~A~]~@[ (~(~A~))~]"
+                                (capability-missing-connection c) (capability-missing-language c))))
+               (if (capability-missing-capability c)
+                   (format s "~A needs the capability ~(~A~), which ~A does not have."
+                           (capability-missing-tool c) (capability-missing-capability c) who)
+                   (format s "~A: ~A does not support ~(~A~)."
+                           (capability-missing-tool c) who (capability-missing-operation c)))
+               (when (capability-missing-offered c)
+                 (format s " It offers: ~(~{~A~^, ~}~)." (capability-missing-offered c))))))
+  (:documentation "0.8.0: a tool was called on a connection whose runtime cannot do it."))
 
 ;;; Tool groups: a server can offer a subset, so one binary runs as a
 ;;; static code server and a live image server.
@@ -87,6 +131,10 @@ list of group and preset names (\"code\", \"image\", \"all\", \"source,edit\")."
    (default :initform nil :accessor state-default-connection)
    (channels :initform (make-hash-table :test #'equal) :reader state-channels
              :documentation "Channel name → REPL-CHANNEL.")
+   (languages :initform (make-hash-table :test #'equal) :reader state-languages
+              :documentation "Connection name → language keyword (:COMMON-LISP, :PYTHON …), asked once.")
+   (traces :initform (make-hash-table :test #'equal) :reader state-traces
+           :documentation "Connection name → trace entries (strings, newest first) not shown yet.")
    (image-indentation :initform '() :accessor state-image-indentation
                       :documentation "(name . spec) hints sent by connected images.")
    (source-cache :initform nil :accessor state-source-cache)
@@ -180,6 +228,8 @@ symlink cannot point outside the root."
                                       when (eq (repl:repl-channel-connection ch) conn) collect k)
             do (remhash channel-name (state-channels state))))
     (remhash name (state-connections state))
+    (remhash name (state-languages state))
+    (remhash name (state-traces state))
     (when (equal (state-default-connection state) name)
       (setf (state-default-connection state)
             (loop for k being the hash-keys of (state-connections state) return k)))))
@@ -191,6 +241,56 @@ symlink cannot point outside the root."
       (cond ((null name) (error 'no-connection))
             ((gethash name (state-connections state)))
             (t (error 'unknown-connection :name name))))))
+
+(defun registered-name (conn &key (state *state*))
+  "The name CONN is registered under, or NIL."
+  (bt2:with-lock-held ((state-lock state))
+    (loop for name being the hash-keys of (state-connections state) using (hash-value c)
+          when (eq c conn) return name)))
+
+(defun connection-language (conn &key (state *state*))
+  "Language keyword of CONN's runtime (:COMMON-LISP, :PYTHON, :JAVASCRIPT,
+:SHELL, :POWERSHELL), :UNKNOWN when it does not say. Asked once per
+registered connection."
+  (let ((name (registered-name conn :state state)))
+    (or (and name (bt2:with-lock-held ((state-lock state))
+                    (gethash name (state-languages state))))
+        (let ((language (or (repl:connection-info-language (repl:repl-connection-info conn))
+                            :unknown)))
+          (when name
+            (bt2:with-lock-held ((state-lock state))
+              (setf (gethash name (state-languages state)) language)))
+          language))))
+
+(defun lisp-connection-p (conn &key (state *state*))
+  "True when CONN is a Common Lisp image: Lisp forms, packages and ASDF apply."
+  (eq (connection-language conn :state state) :common-lisp))
+
+(defun require-lisp-connection (conn tool what)
+  "Signal BAD-ARGUMENT unless CONN is a Lisp image: TOOL does WHAT, which is Lisp only."
+  (unless (lisp-connection-p conn)
+    (error 'bad-argument
+           :message (format nil "~A ~A, which needs a Common Lisp image; ~:[this connection~;~:*~A~] is a ~(~A~) session."
+                            tool what (registered-name conn) (connection-language conn)))))
+
+;;; Trace entries (:trace events) wait here for the next result of their connection.
+
+(defparameter *trace-entries-kept* 200
+  "Trace entries kept per connection between results; older ones are dropped.")
+
+(defun note-trace (name entry &key (state *state*))
+  (bt2:with-lock-held ((state-lock state))
+    (let ((entries (cons entry (gethash name (state-traces state)))))
+      (setf (gethash name (state-traces state))
+            (if (> (length entries) *trace-entries-kept*)
+                (subseq entries 0 *trace-entries-kept*)
+                entries)))))
+
+(defun take-trace (name &key (state *state*))
+  "Trace entries of connection NAME since the last call, oldest first."
+  (bt2:with-lock-held ((state-lock state))
+    (prog1 (reverse (gethash name (state-traces state)))
+      (remhash name (state-traces state)))))
 
 (defun find-channel (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))

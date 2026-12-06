@@ -1,13 +1,16 @@
 (defsystem "lisp-mcp"
-  :version "0.7.7"
+  :version "0.8.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "egao1980"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.2.9")
-               (:version "repl-protocol" "0.2.10")
-               (:version "repl-backend-swank" "0.2.2")
-               (:version "repl-backend-slynk" "0.2.1")
+               ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
+               (:version "repl-protocol" "0.4.1")
+               ;; image spawn (project-image-command) and the wire symbols
+               "repl-protocol/swank-family"
+               (:version "repl-backend-swank" "0.3.0")
+               (:version "repl-backend-slynk" "0.3.0")
                (:version "process-protocol" "0.4.1")
                (:version "process-backend-uiop" "0.3.4")
                (:version "mcp-protocol" "0.3.1")
@@ -17,7 +20,10 @@
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
-  :properties (:cl-repo (:ci (:with ("swank" "slynk"))))
+  :properties (:cl-repo (:ci (:with ("swank" "slynk"
+                                     ;; optional runtimes: looked up when repl-spawn asks
+                                     "repl-backend-python" "repl-backend-shell"
+                                     "repl-backend-cdp" "repl-backend-powershell"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -50,6 +56,7 @@
                (:file "transport-test")
                (:file "output-test")
                (:file "repl-tools-test")
+               (:file "runtimes-test")
                (:file "jobs-test")
                (:file "groups-test"))
   :perform (test-op (o c)
@@ -57,7 +64,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.7.4"
+  :version "0.8.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "egao1980"
   :license "MIT"
@@ -67,7 +74,9 @@
                (:version "json-protocol" "0.2.0")
                (:version "json-backend-jzon" "0.2.0"))
   ;; The live tests spawn images that load swank / slynk (see lisp-mcp).
-  :properties (:cl-repo (:ci (:with ("swank" "slynk"))))
+  :properties (:cl-repo (:ci (:with ("swank" "slynk"
+                                     ;; optional runtimes its tests spawn when they are installed
+                                     "repl-backend-python" "repl-backend-shell"))))
   :serial t
   :pathname "src/agent"
   :components ((:file "package")
@@ -92,7 +101,9 @@
                ;; H4b
                (:file "bridge-test")
                (:file "bridge-live-test")
-               (:file "bridge-agent-test"))
+               (:file "bridge-agent-test")
+               ;; 0.8.0
+               (:file "runtimes-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

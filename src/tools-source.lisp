@@ -2,17 +2,52 @@
 
 ;;; Tool registry
 
+(defun job-connection-of (args)
+  "→ (values connection thread) the call ARGS will run on, NIL when unknown yet
+(the handler then signals why)."
+  (let ((channel (arg-string args "channel")))
+    (cond (channel
+           (let ((ch (bt2:with-lock-held ((state-lock *state*))
+                       (gethash channel (state-channels *state*)))))
+             (and ch (values (repl:repl-channel-connection ch) (repl:repl-channel-thread ch)))))
+          (t (bt2:with-lock-held ((state-lock *state*))
+               (let ((name (or (arg-string args "connection") (state-default-connection *state*))))
+                 (and name (values (gethash name (state-connections *state*)) nil))))))))
+
+(defun capability-missing (tool condition conn)
+  "A CAPABILITY-MISSING for TOOL from CONDITION (a REPL:REPL-NOT-SUPPORTED) on
+CONN (or NIL): it names the capability and lists what CONN offers."
+  (let* ((operation (repl:repl-not-supported-operation condition))
+         (capability (if (member operation (repl:known-capabilities))
+                         operation
+                         (repl:operation-capability operation))))
+    (make-condition 'capability-missing
+                    :tool tool :operation operation :capability capability :cause condition
+                    :connection (and conn (registered-name conn))
+                    :language (and conn (connection-language conn))
+                    :offered (and conn (repl:repl-capabilities conn)))))
+
+(defun capability-handler (tool handler)
+  "HANDLER for TOOL; a REPL:REPL-NOT-SUPPORTED from the protocol (the
+connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING."
+  (lambda (args)
+    (handler-case (funcall handler args)
+      (repl:repl-not-supported (e)
+        (error (capability-missing tool e (job-connection-of args)))))))
+
 (defvar *tools* '() "List of (name description schema annotations handler), newest first.")
 
 (defmacro define-tool (name (args-var &key description (kind :read)) schema &body body)
   "Register tool NAME. KIND is :READ (readOnlyHint) or :WRITE (no annotations:
 the defaults, readOnlyHint false and destructiveHint true, say it).
-BODY runs with ARGS-VAR bound to the JSON arguments object and returns text."
+BODY runs with ARGS-VAR bound to the JSON arguments object and returns text.
+A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HANDLER)."
   `(progn
      (setf *tools* (remove ,name *tools* :key #'first :test #'string=))
      (push (list ,name ,description ,schema
                  ,(if (eq kind :read) '(mcp:json-object "readOnlyHint" t) nil)
-                 (lambda (,args-var) (declare (ignorable ,args-var)) ,@body))
+                 (capability-handler
+                  ,name (lambda (,args-var) (declare (ignorable ,args-var)) ,@body)))
            *tools*)
      ,name))
 
@@ -98,9 +133,11 @@ next call can succeed without another read."
 (defparameter +live-connection+ '("connection" "string" nil))
 
 (defun live-connection (args)
-  "The connection to ask when live=true, or NIL with a note when there is none."
+  "The Lisp image to ask when live=true, or NIL: there is no connection, or it
+is not a Lisp image (0.8.0: the live answers are Lisp forms and symbols)."
   (when (arg-bool args "live")
-    (handler-case (find-connection (arg-string args "connection"))
+    (handler-case (let ((conn (find-connection (arg-string args "connection"))))
+                    (and (lisp-connection-p conn) conn))
       ((or no-connection unknown-connection) () nil))))
 
 (defun image-defined-flags (conn parsed entries)
@@ -182,6 +219,9 @@ used, so nothing is interned."
 
 (defparameter +symbol+ '("symbol" "string" nil :required t))
 (defparameter +package+ '("package" "string" nil))
+
+;; 0.8.0: what package is for a Lisp image, for any runtime (module, directory …)
+(defparameter +context+ '("context" "string" nil))
 
 (defun live-section (args title function)
   "Text for a live=true section: FUNCTION's result from the connection, or a note."

@@ -91,21 +91,24 @@ other form is a BAD-ARGUMENT that says which forms are taken."
 
 (defun compile-changed (plan result args)
   "Compiler notes for the forms PLAN changed, compiled in the image; a note
-when there is no image. Stops at a debugger entry."
+when there is no image, or it is not a Lisp one. Stops at a debugger entry."
   (let ((forms (changed-top-level-forms plan result))
         (parsed (src:edit-result-parsed result)))
     (if (null forms)
         ""
         (handler-case
             (let ((c (find-connection (arg-string args "connection"))))
-              (with-text (s)
-                (dolist (form forms)
-                  (let ((compiled (repl:repl-compile-string c (src:node-text form)
-                                                            :package (src:package-at parsed (src:node-start form))
-                                                            :filename (namestring (src:parsed-source-path parsed))
-                                                            :position (src:node-start form))))
-                    (write-string (render-compile compiled :label (format nil "compiled ~A" (path-string form))) s)
-                    (when (typep compiled 'repl:debugger-state) (return))))))
+              (if (not (lisp-connection-p c))
+                  (format nil "compile skipped: ~A is a ~(~A~) session, not a Lisp image~%"
+                          (registered-name c) (connection-language c))
+                  (with-text (s)
+                    (dolist (form forms)
+                      (let ((compiled (repl:repl-compile-string c (src:node-text form)
+                                                                :package (src:package-at parsed (src:node-start form))
+                                                                :filename (namestring (src:parsed-source-path parsed))
+                                                                :position (src:node-start form))))
+                        (write-string (render-compile compiled :label (format nil "compiled ~A" (path-string form))) s)
+                        (when (typep compiled 'repl:debugger-state) (return)))))))
           ((or no-connection unknown-connection) (e)
             (format nil "compile skipped: ~A~%" e))))))
 

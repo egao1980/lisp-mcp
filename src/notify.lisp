@@ -53,7 +53,9 @@ or a list whose &BODY marks the body."
 
 (defun connection-listener (name)
   "Event listener for connection NAME: turns image events into MCP notifications
-(only when the server offers an image group; indentation hints are kept anyway)."
+(only when the server offers an image group; indentation hints are kept anyway).
+Trace entries are kept for the connection's next result (TAKE-TRACE): a traced
+run can send thousands, too many for a log message each."
   (let* ((server *server*) (state *state*)
          (notify (image-tools-p :state state)))
     (lambda (kind data)
@@ -69,6 +71,8 @@ or a list whose &BODY marks the body."
                        name (repl:debugger-state-level data) (repl:debugger-state-condition data)))
           (:debug-return
            (when server (mcp:notify-resources-updated server (debugger-uri name))))
+          (:trace
+           (note-trace name (princ-to-string data) :state state))
           (:indentation
            (record-image-indentation data)))
         ;; H4b: the per-state hook sees every event, whether or not the

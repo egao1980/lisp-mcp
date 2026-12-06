@@ -6,19 +6,91 @@
 (defparameter +connection+ '("connection" "string" nil))
 (defparameter +code+ '("code" "string" nil :required t))
 
-(defvar *backends*
-  (list (cons "swank" #'repl-backend-swank:make-swank-backend)
-        (cons "slynk" #'repl-backend-slynk:make-slynk-backend)))
+(defparameter *backends*
+  '(("swank" "repl-backend-swank" "MAKE-SWANK-BACKEND" :image)
+    ("slynk" "repl-backend-slynk" "MAKE-SLYNK-BACKEND" :image)
+    ;; floors: read tools must not run code
+    ;; python 0.1.2: look-ups stopped importing their `context` module
+    ("python" "repl-backend-python" "MAKE-PYTHON-BACKEND" :command "0.1.2")
+    ;; cdp 0.1.1: a look-up name stopped being an expression to evaluate
+    ("node" "repl-backend-cdp" "MAKE-CDP-BACKEND" :command "0.1.1")
+    ("page" "repl-backend-cdp" "MAKE-CDP-BACKEND" nil "0.1.1")
+    ("shell" "repl-backend-shell" "MAKE-SHELL-BACKEND" :program)
+    ("powershell" "repl-backend-powershell" "MAKE-POWERSHELL-BACKEND" :command))
+  "The `backend` values: (name system constructor spawn [floor]). The system's
+package has its name. SPAWN says how repl-spawn starts one: :IMAGE (a Lisp
+image, SPAWN-IMAGE-FOR-ROOT), :COMMAND / :PROGRAM (the constructor's key for
+the interpreter), NIL (attach only). FLOOR is the oldest version of the system
+this server drives. swank and slynk come with lisp-mcp; the others are optional
+systems, loaded when first asked for (ENSURE-BACKEND-SYSTEM).")
 
-(defun backend-named (name)
-  (let ((entry (assoc (or name "swank") *backends* :test #'string-equal)))
-    (unless entry
-      (error 'bad-argument :message (format nil "Unknown backend ~A (swank, slynk)" name)))
-    (funcall (cdr entry))))
+(defvar *backend-load-lock* (bt2:make-lock :name "lisp-mcp backend load"))
+
+(defun ensure-backend-system (backend system &optional floor)
+  "The package of SYSTEM, the repl-protocol backend behind the `backend` value
+BACKEND; the system is loaded first when its package is not there. Signals
+BACKEND-MISSING when ASDF does not find it, or a system it depends on, or when
+it is older than FLOOR (a version string)."
+  (flet ((backend-package () (find-package (string-upcase system)))
+         (check-floor ()
+           (let ((found (asdf:find-system system nil)))
+             (when (and floor found (not (asdf:version-satisfies found floor)))
+               (error 'backend-missing :runtime backend :system system :floor floor
+                                       :found (asdf:component-version found))))))
+    (check-floor)
+    (or (backend-package)
+        (bt2:with-lock-held (*backend-load-lock*)
+          (or (backend-package)
+              (progn
+                (unless (asdf:find-system system nil)
+                  (error 'backend-missing :runtime backend :system system))
+                (handler-case
+                    ;; stdout may be the JSON-RPC channel
+                    (let ((*standard-output* *error-output*))
+                      (asdf:load-system system :verbose nil))
+                  (asdf:missing-component (e)
+                    (error 'backend-missing :runtime backend :system system
+                                            :missing (princ-to-string
+                                                      (asdf/find-component:missing-requires e)))))
+                (or (backend-package)
+                    (error 'backend-missing :runtime backend :system system))))))))
+
+(defun backend-entry (name)
+  "The *BACKENDS* entry of the `backend` value NAME (default swank)."
+  (or (assoc (or name "swank") *backends* :test #'string-equal)
+      (error 'bad-argument :message (format nil "Unknown backend ~A (~{~A~^, ~})"
+                                            name (mapcar #'first *backends*)))))
+
+(defun backend-named (name &rest initargs)
+  "A repl-protocol backend for the `backend` value NAME (default swank), made
+with INITARGS. Signals BACKEND-MISSING when its system is not installed or is
+older than the entry's floor."
+  (destructuring-bind (backend system constructor spawn &optional floor) (backend-entry name)
+    (declare (ignore spawn))
+    (apply (uiop:find-symbol* constructor (ensure-backend-system backend system floor)) initargs)))
 
 (defun conn (args) (find-connection (arg-string args "connection")))
 
 (defun timeout (args) (or (arg-int args "timeout") repl:*repl-timeout*))
+
+(defun context-keys (args)
+  "(:context X) for the `context` argument, or `package` (its name for a Lisp
+image), else (): the protocol's per-call :CONTEXT (a package, a module, an
+execution context, a directory)."
+  (let ((context (or (arg-string args "context") (arg-string args "package"))))
+    (and context (list :context context))))
+
+(defun connection-argument-name (args)
+  "The name of the connection ARGS address: the `connection` argument or the default."
+  (or (arg-string args "connection") (state-default-connection *state*)))
+
+(defun with-trace (args text)
+  "TEXT, then the trace entries (:trace events) the connection of ARGS sent
+since its last result."
+  (let ((entries (take-trace (connection-argument-name args))))
+    (if entries
+        (format nil "~A~&Trace:~%~{  ~A~%~}" text entries)
+        text)))
 
 (defun process-stopped-p (process)
   "0.7.5 (#37): true when PROCESS (a process-protocol handle, or NIL for an
@@ -41,15 +113,21 @@ Never signals; NIL on Windows or when ps cannot tell."
           (ignore-errors (process-protocol:pid process))))
 
 (defun render-connection (name c)
+  "Two lines for connection NAME: language, implementation, version, pid and
+context; then its capabilities (what the image tools can do on it)."
   (let ((process (repl:connection-process c)))
     (if (process-stopped-p process)
         ;; #37: connection-info is a call into the image: do not wait on it
         (format nil "~A: ~A" name (stopped-image-note process))
-        (let ((info (repl:repl-connection-info c)))
-          (format nil "~A: ~A ~A, pid ~A, package ~A~:[ (attached)~; (spawned)~]~%" name
+        (let* ((info (repl:repl-connection-info c))
+               (language (or (repl:connection-info-language info) :unknown)))
+          (bt2:with-lock-held ((state-lock *state*))
+            (setf (gethash name (state-languages *state*)) language))
+          (format nil "~A: ~(~A~) ~A ~A, pid ~A, context ~A~:[ (attached)~; (spawned)~]~%  capabilities: ~(~{~A~^ ~}~)~%"
+                  name language
                   (repl:connection-info-implementation info) (repl:connection-info-version info)
-                  (repl:connection-info-pid info) (repl:connection-info-package info)
-                  process)))))
+                  (repl:connection-info-pid info) (repl:connection-info-context info)
+                  process (repl:repl-capabilities c))))))
 
 ;;; Lifecycle
 
@@ -68,33 +146,64 @@ otherwise enter the debugger with MISSING-COMPONENT. COMMAND is used as given."
         (repl:repl-spawn backend :command (or command repl:*default-image-command*) :directory root)
         (repl:repl-spawn backend :command default :directory root :timeout *project-spawn-timeout*))))
 
-(define-tool "repl-spawn"
-    (args :description "Start a fresh SBCL image with Swank or Slynk and connect to it."
-          :kind :write)
-    (input-schema '("backend" "string" "Default swank" :enum ("swank" "slynk"))
-                  '("name" "string" nil)
-                  '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --)"))
-  (let* ((backend (backend-named (arg-string args "backend")))
+(defun spawn-session (args)
+  "REPL:REPL-SPAWN the session the repl-spawn arguments ARGS ask for, in the
+root: a Lisp image (SPAWN-IMAGE-FOR-ROOT), or another runtime's interpreter
+(`command`: program and leading arguments; for a shell `program`)."
+  (let* ((name (arg-string args "backend" "swank"))
+         (root (state-root *state*))
          (command (let ((c (arg-string args "command")))
                     (and c (uiop:split-string c :separator " "))))
-         (c (spawn-image-for-root backend (state-root *state*) command))
+         (program (arg-string args "program")))
+    (ecase (fourth (backend-entry name))
+      (:image (spawn-image-for-root (backend-named name) root command))
+      (:command (repl:repl-spawn (if command (backend-named name :command command) (backend-named name))
+                                 :directory root))
+      (:program (repl:repl-spawn (if program (backend-named name :program program) (backend-named name))
+                                 :directory root))
+      ((nil) (error 'bad-argument
+                    :message (format nil "Backend ~A is attach only: use repl-connect with url" name))))))
+
+(define-tool "repl-spawn"
+    (args :description "Start a fresh session and connect: an SBCL image (Swank or Slynk), Python, Node.js, a shell or PowerShell."
+          :kind :write)
+    (input-schema '("backend" "string" "Default swank" :enum ("swank" "slynk" "python" "node" "shell" "powershell"))
+                  '("name" "string" nil)
+                  '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --); python, node, powershell: the interpreter")
+                  '("program" "string" "shell: bash (default), zsh, sh, a path"))
+  (let* ((c (spawn-session args))
          (name (or (arg-string args "name") (fresh-connection-name (arg-string args "backend" "swank")))))
     (add-connection name c)
     (render-connection name c)))
 
 (define-tool "repl-connect"
-    (args :description "Attach to a running Swank or Slynk server." :kind :write)
-    (input-schema '("port" "integer" nil :required t)
+    (args :description "Attach to a running Swank or Slynk server (port), python or powershell helper (port, token), node or page (url)."
+          :kind :write)
+    (input-schema '("port" "integer" nil)
                   '("host" "string" "Default 127.0.0.1")
-                  '("backend" "string" "Default swank" :enum ("swank" "slynk"))
+                  '("backend" "string" "Default swank" :enum ("swank" "slynk" "python" "powershell" "node" "page"))
+                  '("token" "string" "The helper's token")
+                  '("url" "string" "The inspector's ws:// URL")
                   '("name" "string" nil))
-  (let* ((c (repl:repl-connect (backend-named (arg-string args "backend"))
-                               :host (arg-string args "host" "127.0.0.1") :port (arg-int args "port")))
-         (name (or (arg-string args "name") (fresh-connection-name "attached"))))
-    (add-connection name c)
-    (render-connection name c)))
+  (let* ((backend-name (arg-string args "backend" "swank"))
+         (port (arg-int args "port"))
+         (token (arg-string args "token"))
+         (url (arg-string args "url"))
+         (keys (append (and port (list :host (arg-string args "host" "127.0.0.1") :port port))
+                       (and token (list :token token))
+                       (and url (list :url url)))))
+    (unless (or port url)
+      (error 'bad-argument :message "Give port (swank, slynk, python, powershell) or url (node, page)"))
+    (let ((c (handler-case (apply #'repl:repl-connect (backend-named backend-name) keys)
+               ;; no session exists yet, so there is no capability list to show
+               (repl:repl-not-supported ()
+                 (error 'bad-argument
+                        :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name)))))
+          (name (or (arg-string args "name") (fresh-connection-name "attached"))))
+      (add-connection name c)
+      (render-connection name c))))
 
-(define-tool "repl-list" (args :description "Live connections; the default one is marked *.") (input-schema)
+(define-tool "repl-list" (args :description "Live connections: language, version, context, capabilities; the default one is marked *.") (input-schema)
   (with-text (s)
     (let ((default (state-default-connection *state*)))
       (if (zerop (hash-table-count (state-connections *state*)))
@@ -135,25 +244,27 @@ attached image keeps running. → CONN"
 ;;; Evaluation
 
 (define-tool "repl-eval"
-    (args :description "Evaluate code in the image: values and output, or the debugger state."
+    (args :description "Evaluate code in the session: values and output, or the debugger state."
           :kind :write)
-    (input-schema +code+ +package+ +connection+
+    (input-schema +code+ +package+ +context+ +connection+
                   '("channel" "string" "Slynk channel (repl-channel-open)"))
   (let ((channel (arg-string args "channel")))
     (if channel
         (render-eval (repl:repl-channel-eval (find-channel channel) (require-arg args "code")
                                              :timeout (timeout args)))
-        (render-eval (repl:repl-eval (conn args) (require-arg args "code")
-                                     :package (arg-string args "package") :timeout (timeout args))))))
+        (with-trace args
+          (render-eval (apply #'repl:repl-eval (conn args) (require-arg args "code")
+                              :timeout (timeout args) (context-keys args)))))))
 
 (define-tool "repl-channel-open"
     (args :description "Open a Slynk REPL (own thread, package, #v history) for repl-eval's channel."
           :kind :write)
     (input-schema +connection+ '("package" "string" nil) '("name" "string" nil))
   (let* ((c (conn args))
-         (channel (handler-case (repl:repl-open-channel c :package (arg-string args "package"))
-                    (repl:repl-not-supported ()
-                      (error 'bad-argument :message "This connection has no channels; spawn or connect with backend slynk"))))
+         ;; a connection without channels (Swank, other runtimes) refuses here:
+         ;; CAPABILITY-HANDLER reports it (Swank itself would name its RPC)
+         (channel (progn (repl:require-capability c :channels 'repl:repl-open-channel)
+                    (apply #'repl:repl-open-channel c (context-keys args))))
          (name (or (arg-string args "name") (fresh-channel-name))))
     (bt2:with-lock-held ((state-lock *state*))
       (setf (gethash name (state-channels *state*)) channel))
@@ -181,37 +292,51 @@ attached image keeps running. → CONN"
     (args :description "Compile a form (locator) or the whole file (then loaded); notes map to file positions."
           :kind :write)
     (input-schema +path+ '("locator" "string" "Form locator; omit for the whole file") +connection+)
-  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
-    (let ((locator (arg-string args "locator"))
-          (c (conn args)))
-      (if locator
-          (let ((node (locate-in parsed locator)))
-            (render-compile (repl:repl-compile-string c (src:node-text node)
-                                                      :package (src:package-at parsed (src:node-start node))
-                                                      :filename (namestring (src:parsed-source-path parsed))
-                                                      :position (src:node-start node))
-                            :label (format nil "~A ~A" name (path-string node))))
-          (progn
-            (progress 0 1 "Compiling ~A" name)
-            (prog1 (render-compile (repl:repl-compile-file c (src:parsed-source-path parsed) :load t)
-                                   :label name)
-              (progress 1 1 "Compiled ~A" name)))))))
+  (let ((c (conn args))
+        (locator (arg-string args "locator")))
+    (if (lisp-connection-p c)
+        (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
+          (if locator
+              (let ((node (locate-in parsed locator)))
+                (render-compile (repl:repl-compile-string c (src:node-text node)
+                                                          :package (src:package-at parsed (src:node-start node))
+                                                          :filename (namestring (src:parsed-source-path parsed))
+                                                          :position (src:node-start node))
+                                :label (format nil "~A ~A" name (path-string node))))
+              (progn
+                (progress 0 1 "Compiling ~A" name)
+                (prog1 (render-compile (repl:repl-compile-file c (src:parsed-source-path parsed) :load t)
+                                       :label name)
+                  (progress 1 1 "Compiled ~A" name)))))
+        ;; 0.8.0, another runtime: its file is not Lisp source to parse
+        (let* ((file (resolve-project-path (require-arg args "path")))
+               (name (relative-name file)))
+          (when locator
+            (error 'bad-argument
+                   :message (format nil "A locator names a Lisp form; ~A is a ~(~A~) session: omit locator (the whole file is checked and loaded)"
+                                    (registered-name c) (connection-language c))))
+          (progress 0 1 "Compiling ~A" name)
+          (prog1 (render-compile (repl:repl-compile-file c file :load t) :label name)
+            (progress 1 1 "Compiled ~A" name))))))
 
 (define-tool "repl-load-system"
-    (args :description "asdf:load-system in the image." :kind :write)
+    (args :description "asdf:load-system in the image; other runtimes: import a module or load a script (name or path)."
+          :kind :write)
     (input-schema '("system" "string" nil :required t) +connection+)
   (let ((repl:*repl-timeout* (or (arg-int args "timeout") 300))
         (system (require-arg args "system")))
     (progress 0 1 "Loading ~A" system)
-    (prog1 (render-eval (repl:repl-load-system (conn args) system) :quiet t)
+    (prog1 (with-trace args (render-eval (repl:repl-load-system (conn args) system) :quiet t))
       (progress 1 1 "Loaded ~A" system))))
 
 (define-tool "repl-run-tests"
-    (args :description "asdf:test-system in the image." :kind :write)
+    (args :description "asdf:test-system in the image (Lisp only)." :kind :write)
     (input-schema '("system" "string" nil :required t) +connection+)
-  (let ((system (require-arg args "system")))
+  (let ((system (require-arg args "system"))
+        (c (conn args)))
+    (require-lisp-connection c "repl-run-tests" "runs asdf:test-system")
     (progress 0 1 "Testing ~A" system)
-    (prog1 (render-eval (repl:repl-eval (conn args) (format nil "(asdf:test-system ~S)" system)
+    (prog1 (render-eval (repl:repl-eval c (format nil "(asdf:test-system ~S)" system)
                                         :timeout (or (arg-int args "timeout") 600))
                         :quiet t)
       (progress 1 1 "Tested ~A" system))))
@@ -219,7 +344,7 @@ attached image keeps running. → CONN"
 (define-tool "repl-interrupt" (args :description "Interrupt the running evaluation (it enters the debugger)." :kind :write)
     (input-schema +connection+)
   (repl:repl-interrupt (conn args))
-  (format nil "Interrupt sent; the pending repl-eval returns the debugger state.~%"))
+  (format nil "Interrupt sent; the pending repl-eval returns the debugger state (or an aborted result).~%"))
 
 (define-tool "repl-output" (args :description "Image output outside eval results (other threads); clears it.")
     (input-schema +connection+)
@@ -228,49 +353,65 @@ attached image keeps running. → CONN"
 
 ;;; Introspection
 
-(define-tool "repl-describe" (args :description "DESCRIBE a symbol in the image.") (input-schema +symbol+ +package+ +connection+)
-  (repl:repl-describe (conn args) (require-arg args "symbol") :package (arg-string args "package")))
+(define-tool "repl-describe" (args :description "DESCRIBE a symbol in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+  (princ-to-string (apply #'repl:repl-describe (conn args) (require-arg args "symbol") (context-keys args))))
 
-(define-tool "repl-documentation" (args :description "Documentation string of a symbol in the image.") (input-schema +symbol+ +package+ +connection+)
-  (or (repl:repl-documentation (conn args) (require-arg args "symbol") :package (arg-string args "package"))
+(define-tool "repl-documentation" (args :description "Documentation string of a symbol in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+  (or (apply #'repl:repl-documentation (conn args) (require-arg args "symbol") (context-keys args))
       "No documentation"))
 
-(define-tool "repl-arglist" (args :description "Lambda list of a function or macro in the image.") (input-schema +symbol+ +package+ +connection+)
-  (or (repl:repl-arglist (conn args) (require-arg args "symbol") :package (arg-string args "package"))
+(define-tool "repl-arglist" (args :description "Lambda list of a function or macro in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+  (or (apply #'repl:repl-arglist (conn args) (require-arg args "symbol") (context-keys args))
       "No arglist"))
 
 (define-tool "repl-apropos" (args :description "Symbols matching a pattern in the image.")
-    (input-schema '("pattern" "string" nil :required t) +package+ '("external_only" "boolean" nil) +connection+)
-  (format nil "~{~A~%~}" (repl:repl-apropos (conn args) (require-arg args "pattern")
-                                            :package (arg-string args "package")
-                                            :external-only (arg-bool args "external_only"))))
+    (input-schema '("pattern" "string" nil :required t) +package+ +context+ '("external_only" "boolean" nil) +connection+)
+  (format nil "~{~A~%~}" (apply #'repl:repl-apropos (conn args) (require-arg args "pattern")
+                                :external-only (arg-bool args "external_only")
+                                (context-keys args))))
 
 (define-tool "repl-complete" (args :description "Symbol completions for a prefix in the image.")
-    (input-schema '("prefix" "string" nil :required t) +package+ +connection+)
-  (format nil "~{~A~%~}" (repl:repl-completions (conn args) (require-arg args "prefix") :package (arg-string args "package"))))
+    (input-schema '("prefix" "string" nil :required t) +package+ +context+ +connection+)
+  (format nil "~{~A~%~}" (apply #'repl:repl-completions (conn args) (require-arg args "prefix") (context-keys args))))
 
 (define-tool "repl-macroexpand" (args :description "Macroexpand a form in the image (all=true for full expansion).")
-    (input-schema +code+ +package+ '("all" "boolean" nil) +connection+)
-  (repl:repl-macroexpand (conn args) (require-arg args "code") :package (arg-string args "package")
-                                                               :all (arg-bool args "all")))
+    (input-schema +code+ +package+ +context+ '("all" "boolean" nil) +connection+)
+  (princ-to-string (apply #'repl:repl-macroexpand (conn args) (require-arg args "code")
+                          :all (arg-bool args "all") (context-keys args))))
 
 (define-tool "repl-xref" (args :description "Who calls, references, binds, sets, macroexpands or specializes a symbol (image).")
     (input-schema '("type" "string" nil :required t :enum ("calls" "references" "binds" "sets" "macroexpands" "specializes"))
-                  +symbol+ +package+ +connection+)
+                  +symbol+ +package+ +context+ +connection+)
   (let ((type (find (require-arg args "type") '(:calls :references :binds :sets :macroexpands :specializes)
                     :key #'symbol-name :test #'string-equal)))
     (unless type (error 'bad-argument :message "Unknown xref type"))
-    (render-xrefs (repl:repl-xref (conn args) type (require-arg args "symbol") :package (arg-string args "package")))))
+    (render-xrefs (apply #'repl:repl-xref (conn args) type (require-arg args "symbol") (context-keys args)))))
 
 (define-tool "repl-find-definitions" (args :description "Source locations of a symbol's definitions, from the image.")
-    (input-schema +symbol+ +package+ +connection+)
-  (render-xrefs (repl:repl-find-definitions (conn args) (require-arg args "symbol") :package (arg-string args "package"))))
+    (input-schema +symbol+ +package+ +context+ +connection+)
+  (render-xrefs (apply #'repl:repl-find-definitions (conn args) (require-arg args "symbol") (context-keys args))))
 
 (define-tool "repl-threads" (args :description "Threads in the image.") (input-schema +connection+)
   (with-text (s)
     (dolist (th (repl:repl-list-threads (conn args)))
       (format s "~D: ~A [~A] ~A~%" (repl:thread-info-index th) (repl:thread-info-name th)
               (repl:thread-info-id th) (repl:thread-info-status th)))))
+
+(define-tool "repl-trace"
+    (args :description "Trace a function's calls (none named: all, where the runtime can); on=false stops. Entries come with later results."
+          :kind :write)
+    (input-schema '("function" "string" nil) '("on" "boolean" "Default true") +context+ +connection+)
+  (let* ((c (conn args))
+         (spec (or (arg-string args "function") :all))
+         (on (arg-bool args "on" t))
+         (result (apply (if on #'repl:repl-trace #'repl:repl-untrace) c spec (context-keys args))))
+    (with-trace args
+      (if (typep result 'repl:debugger-state)
+          (render-debugger result)
+          (format nil "~:[Trace off~;Tracing~]: ~A~%" on
+                  (cond ((eq spec :all) "all")
+                        ((and (listp result) result) (format nil "~{~A~^, ~}" result))
+                        (t spec)))))))
 
 ;;; Debugger
 
@@ -287,21 +428,22 @@ attached image keeps running. → CONN"
 
 (define-tool "debug-frame-locals" (args :description "Local variables of a frame.")
     (input-schema '("frame" "integer" nil :required t) +connection+)
-  (let ((locals (repl:repl-frame-locals (conn args) (arg-int args "frame"))))
+  (let* ((c (conn args))
+         (locals (repl:repl-frame-locals c (arg-int args "frame"))))
     (if locals
         (with-text (s)
           (loop for l in locals for i from 0
                 do (format s "~D: ~A = ~A~%" i (repl:frame-local-name l) (repl:frame-local-value l))))
-        (format nil "No locals (compile with (debug 3) for more)~%"))))
+        (format nil "No locals~:[~; (compile with (debug 3) for more)~]~%" (lisp-connection-p c)))))
 
 (define-tool "debug-frame-source" (args :description "Source location of a frame.")
     (input-schema '("frame" "integer" nil :required t) +connection+)
   (render-location (repl:repl-frame-source (conn args) (arg-int args "frame"))))
 
 (define-tool "debug-eval-in-frame" (args :description "Evaluate code in a frame's lexical environment." :kind :write)
-    (input-schema '("frame" "integer" nil :required t) +code+ +package+ +connection+)
-  (let ((v (repl:repl-eval-in-frame (conn args) (arg-int args "frame") (require-arg args "code")
-                                    :package (arg-string args "package"))))
+    (input-schema '("frame" "integer" nil :required t) +code+ +package+ +context+ +connection+)
+  (let ((v (apply #'repl:repl-eval-in-frame (conn args) (arg-int args "frame") (require-arg args "code")
+                  (context-keys args))))
     (if (typep v 'repl:debugger-state)
         (render-debugger v)
         ;; Swank's pprint result starts and ends with newlines
@@ -324,7 +466,7 @@ attached image keeps running. → CONN"
                 (format nil "Invoked restart ~D [~A] in thread ~A; no tool call was waiting on that thread, so its values are not shown.~%"
                         index (if restart (repl:restart-info-name restart) "?")
                         (repl:debugger-state-thread level)))
-              (render-eval result)))
+              (with-trace args (render-eval result))))
       (repl:repl-invalid-restart (e)
         (error 'bad-argument :message (princ-to-string e))))))
 
@@ -333,11 +475,12 @@ attached image keeps running. → CONN"
           :kind :write)
     (input-schema '("frame" "integer" "Default 0")
                   '("mode" "string" "Default into" :enum ("into" "next" "out")) +connection+)
-  (render-eval (repl:repl-step (conn args) (arg-int args "frame" 0)
-                               :mode (let ((m (arg-string args "mode" "into")))
-                                       (cond ((string-equal m "next") :next)
-                                             ((string-equal m "out") :out)
-                                             (t :into))))))
+  (with-trace args
+    (render-eval (repl:repl-step (conn args) (arg-int args "frame" 0)
+                                 :mode (let ((m (arg-string args "mode" "into")))
+                                         (cond ((string-equal m "next") :next)
+                                               ((string-equal m "out") :out)
+                                               (t :into)))))))
 
 (define-tool "inspect-history"
     (args :description "Inspect #v<entry>:<index> of a channel's history."
@@ -362,13 +505,13 @@ attached image keeps running. → CONN"
           :kind :write)
     (input-schema '("code" "string" "Expression, or:")
                   '("result" "integer" "repl-eval result id")
-                  '("index" "integer" "Value of it (default 0)") +package+ +connection+)
+                  '("index" "integer" "Value of it (default 0)") +package+ +context+ +connection+)
   (let ((c (conn args)))
     (render-inspector
      (cond ((arg-int args "result")
             (repl:repl-inspect-result c (make-instance 'repl:eval-result :id (arg-int args "result"))
                                       (arg-int args "index" 0)))
-           ((arg-string args "code") (repl:repl-inspect c (arg-string args "code") :package (arg-string args "package")))
+           ((arg-string args "code") (apply #'repl:repl-inspect c (arg-string args "code") (context-keys args)))
            (t (error 'bad-argument :message "Give code or result"))))))
 
 (define-tool "inspect-part" (args :description "Inspect part n of the current inspector view.")
