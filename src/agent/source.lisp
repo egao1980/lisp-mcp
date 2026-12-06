@@ -22,7 +22,9 @@ only when the scan is not observe-safe (inspect: only when it has code).")
 (defparameter +approval-tools+
   '("repl-spawn" "repl-connect" "repl-compile" "repl-load-system" "repl-run-tests"
     "debug-invoke-restart" "debug-step" "debug-restart-frame" "debug-return-from-frame"
-    "inspect-action")
+    "inspect-action"
+    ;; 0.8.0: it wraps the session's functions
+    "repl-trace")
   "Tools that always ask when :NEEDS-APPROVAL is true and no rule decides.")
 
 (defparameter +observe-tools+
@@ -154,15 +156,38 @@ hash table. NIL or a blank string count as {}."
 
 ;;; Permission resources
 
+(defun %foreign-language (tools args)
+  "The language keyword (:PYTHON, :SHELL …) of the connection a call with ARGS
+runs on, when it is not a Lisp image; NIL for a Lisp image or no connection.
+The language is known from the spawn or attach (no wire call then); a
+connection that cannot say counts as :UNKNOWN, so its code is not trusted."
+  (let* ((lm:*state* (lisp-tools-state tools))
+         (conn (lm::job-connection-of args))
+         (language (and conn
+                        (handler-case (lm::connection-language conn)
+                          (repl:repl-error () :unknown)))))
+    (and language (not (eq language :common-lisp)) language)))
+
+(defun %foreign-code-resources (tools args)
+  "(\"<language>:eval\") when the call with ARGS runs code in a session that is
+not a Lisp image (\"python:eval\", \"shell:eval\", \"javascript:eval\",
+\"powershell:eval\"), else NIL. The Lisp form scanner says nothing true about
+such code (`rm -rf x` reads as three symbols), so it gets one resource that no
+observe rule accepts: it always asks, and :OBSERVE refuses it."
+  (alexandria:when-let ((language (%foreign-language tools args)))
+    (list (format nil "~(~A~):eval" language))))
+
 (defun %code-resources (tools args)
   "FORM-RESOURCES of the `code` argument, in the call's package or the
-source's; (\"*\") for missing or blank code."
+source's; (\"*\") for missing or blank code. 0.8.0: code for a session that is
+not a Lisp image is not Lisp to scan: its one resource is \"<language>:eval\"
+(%FOREIGN-CODE-RESOURCES), which is never observe-safe."
   (let ((code (lm::arg-string args "code")))
-    (if (%blank-p code)
-        (list "*")
-        (or (lm:form-resources code :package (or (lm::arg-string args "package")
-                                                 (lisp-tools-package tools)))
-            (list "*")))))
+    (cond ((%blank-p code) (list "*"))
+          ((%foreign-code-resources tools args))
+          (t (or (lm:form-resources code :package (or (lm::arg-string args "package")
+                                                      (lisp-tools-package tools)))
+                 (list "*"))))))
 
 (defun %absolute-path-p (path)
   (or (and (plusp (length path)) (char= (char path 0) #\/))
@@ -191,22 +216,25 @@ climbs out of it (agent-tools' convention)."
 
 (defun %compile-resources (tools args)
   "repl-compile: the file, then the scan of the located form in the package in
-effect at it, or of the whole file."
-  (let ((path (lm::arg-string args "path")))
-    (if (%blank-p path)
-        (list "*")
-        (handler-case
-            (let ((lm:*state* (lisp-tools-state tools)))
-              (let ((parsed (lm::read-project-file path))
-                    (locator (lm::arg-string args "locator")))
-                (cons (%path-resource tools path)
-                      (if (%blank-p locator)
-                          (lm:form-resources (src:source-string (src:parsed-source-text parsed)))
-                          (let ((node (lm::locate-in parsed locator)))
-                            (lm:form-resources (src:node-text node)
-                                               :package (src:package-at parsed (src:node-start node))))))))
-          ((or lm::lisp-mcp-error src:lisp-source-error) ()
-            (list (concatenate 'string "path:" path) "lisp:*"))))))
+effect at it, or of the whole file. On a session that is not a Lisp image:
+the file and \"<language>:eval\" (the file is that language's code)."
+  (let ((path (lm::arg-string args "path"))
+        (foreign (%foreign-code-resources tools args)))
+    (cond ((%blank-p path) (list "*"))
+          (foreign (cons (%path-resource tools path) foreign))
+          (t
+           (handler-case
+               (let ((lm:*state* (lisp-tools-state tools)))
+                 (let ((parsed (lm::read-project-file path))
+                       (locator (lm::arg-string args "locator")))
+                   (cons (%path-resource tools path)
+                         (if (%blank-p locator)
+                             (lm:form-resources (src:source-string (src:parsed-source-text parsed)))
+                             (let ((node (lm::locate-in parsed locator)))
+                               (lm:form-resources (src:node-text node)
+                                                  :package (src:package-at parsed (src:node-start node))))))))
+             ((or lm::lisp-mcp-error src:lisp-source-error) ()
+               (list (concatenate 'string "path:" path) "lisp:*")))))))
 
 (defun %edit-compile-resources (tools name args)
   "edit-* with compile=true: the scan of `code` in the package in effect where
@@ -257,7 +285,9 @@ source's)."
   (alexandria:starts-with-subseq prefix name))
 
 (defun %resources (tools name args)
-  "Resources of tool NAME with decoded ARGS (see the brief's table)."
+  "Resources of tool NAME with decoded ARGS (see the brief's table). 0.8.0, a
+session that is not a Lisp image: code is \"<language>:eval\", a load is
+\"<language>:load:<name>\"; repl-spawn of one is \"image:spawn:<backend>\"."
   (flet ((path-of (key)
            (let ((p (lm::arg-string args key)))
              (and (not (%blank-p p)) (%path-resource tools p)))))
@@ -276,17 +306,23 @@ source's)."
           ((%prefix-p "source-" name)
            (let ((p (path-of "path"))) (if p (list p) (list "*"))))
           ((member name '("repl-load-system" "repl-run-tests") :test #'string=)
-           (let ((system (lm::arg-string args "system")))
-             (if (%blank-p system)
-                 (list "*")
-                 (list (concatenate 'string "system:" (string-downcase system))))))
+           (let ((system (lm::arg-string args "system"))
+                 (foreign (%foreign-language tools args)))
+             (cond ((%blank-p system) (list "*"))
+                   (foreign (list (format nil "~(~A~):load:~A" foreign system)))
+                   (t (list (concatenate 'string "system:" (string-downcase system)))))))
           ((string= name "debug-invoke-restart") (%restart-resources tools args))
-          ((string= name "repl-spawn") (list "image:spawn"))
+          ((string= name "repl-spawn")
+           (let ((backend (lm::arg-string args "backend" "swank")))
+             (list (if (member backend '("swank" "slynk") :test #'string-equal)
+                       "image:spawn"
+                       (format nil "image:spawn:~(~A~)" backend)))))
           ((string= name "repl-connect")
-           (let ((port (lm::arg-int args "port")))
-             (if port
-                 (list (format nil "image:~A:~D" (lm::arg-string args "host" "127.0.0.1") port))
-                 (list "*"))))
+           (let ((port (lm::arg-int args "port"))
+                 (url (lm::arg-string args "url")))
+             (cond (port (list (format nil "image:~A:~D" (lm::arg-string args "host" "127.0.0.1") port)))
+                   ((not (%blank-p url)) (list (concatenate 'string "image:" url)))
+                   (t (list "*")))))
           (t (list "*")))))
 
 (defun observe-safe-resources-p (resources &optional allow)

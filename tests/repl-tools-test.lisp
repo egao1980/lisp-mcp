@@ -49,6 +49,30 @@
            (ok (search "LIST" (call "repl-arglist" "symbol" "mapcar") :test #'char-equal)))
       (call "repl-disconnect"))))
 
+;;; 0.8.0: what a Lisp image says about itself, `context`, and trace.
+(deftest lisp-image-capabilities-context-and-trace
+  (with-project (root)
+    (call "repl-spawn")
+    (unwind-protect
+         (progn
+           (let ((list (call "repl-list")))
+             (ok (search "*swank-1: common-lisp SBCL" list))
+             (ok (search "context COMMON-LISP-USER" list))
+             (ok (search "capabilities: eval output interrupt" list))
+             (ok (search " xref " list)))
+           ;; context is the package
+           (ok (search "=> \"SB-EXT\"" (call "repl-eval" "code" "(package-name *package*)" "context" "SB-EXT")))
+           (ok (search "=> \"SB-EXT\"" (call "repl-eval" "code" "(package-name *package*)" "package" "SB-EXT")))
+           ;; cl:trace: the entries are in the evaluation's output
+           (call "repl-eval" "code" "(defun twice (x) (* 2 x))")
+           (ok (search "Tracing: " (call "repl-trace" "function" "twice")))
+           (ok (search "TWICE 4" (call "repl-eval" "code" "(twice 4)")))
+           (ok (search "Trace off" (call "repl-trace" "function" "twice" "on" nil)))
+           (multiple-value-bind (text error) (call "repl-trace")
+             (ok error)
+             (ok (search "needs the capability trace-all, which swank-1 (common-lisp) does not have" text))))
+      (call "repl-disconnect"))))
+
 (defun wait-for (predicate &key (seconds 10))
   (loop repeat (* seconds 20)
         when (funcall predicate) return t
@@ -116,7 +140,7 @@
     (unwind-protect
          (multiple-value-bind (text error) (call "repl-channel-open")
            (ok error)
-           (ok (search "backend slynk" text)))
+           (ok (search "needs the capability channels, which swank-1 (common-lisp) does not have" text)))
       (call "repl-disconnect"))))
 
 (deftest build-output-is-trimmed

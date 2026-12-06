@@ -7,7 +7,7 @@
 EDIT (structural, never unbalanced; the only way to write .lisp): edit-replace / -insert / -delete; edit-structure op wrap (head) | splice | raise | slurp / barf (direction) | transpose | move (target_locator, target_path) | repair (index); edit-rename-symbol, edit-add-export, edit-new-file. Locator: \"defun foo\", \"defmethod m (c t)\", \"path:0.2.1\" (child indices), \"line:12[:col]\", \"offset:N\", \"hash:H\", \"comment:N[-M]\". Pass expected_hash from source-read, or the sha256:<64 hex> one from read (a stale one shows the form and hash now); dry_run shows the diff. Code is re-indented.")
     (:edit-image " compile=true appends the image's notes.")
     (:repl "
-LIVE (Swank/Slynk image, separate process): repl-spawn or repl-connect, then repl-eval / repl-compile / repl-load-system / repl-run-tests.")
+LIVE (separate process): repl-spawn (SBCL with Swank/Slynk; or backend python, node, shell, powershell) or repl-connect, then repl-eval / repl-compile / repl-load-system / repl-run-tests. repl-list shows what each connection can do.")
     (:debug "
 DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals, debug-eval-in-frame, debug-step, then debug-invoke-restart.")
     (:inspect "
@@ -22,6 +22,7 @@ when an image group is on too.")
 (defparameter *argument-notes*
   '(((:source :edit :repl) "path is relative to the root")
     ((:source :edit :repl) "symbol may be pkg:name, package is for an unqualified one")
+    ((:repl :debug :inspect) "context is package for any runtime (module, directory)")
     ((:repl :debug :inspect :jobs) "connection names an image (default: the latest)")
     ((:edit :repl :debug :inspect) "verbose=true gives full detail"))
   "Arguments that carry no description, explained once: (groups text).")

@@ -207,16 +207,25 @@ under it): failures, test names and the summary stay."
         (when *verbose*
           (format s "~&(inspect-part {\"index\": n} follows [value]{n}; inspect-action runs <action>)~%")))))
 
+(defun lisp-file-name-p (file)
+  "True when FILE (a namestring from a session) is named like Lisp source."
+  (let ((dot (position #\. file :from-end t)))
+    (and dot (member (subseq file (1+ dot)) '("lisp" "asd" "lsp" "cl" "ros") :test #'string-equal) t)))
+
 (defun render-location (loc)
   (cond ((null loc) "unknown location")
         ((repl:source-location-error loc) (format nil "(~A)" (repl:source-location-error loc)))
         (t (let ((file (repl:source-location-file loc))
-                 (pos (repl:source-location-position loc)))
-             (if (and file pos (probe-file file))
-                 (let* ((parsed (cached-source file)))
-                   (format nil "~A:~A" (relative-name file)
-                           (position-string parsed (min pos (max 0 (1- (length (src:source-string (src:parsed-source-text parsed)))))))))
-                 (format nil "~A~@[ @~D~]" file pos))))))
+                 (pos (repl:source-location-position loc))
+                 (line (repl:source-location-line loc)))
+             (cond ((and file pos (lisp-file-name-p file) (probe-file file))
+                    (let* ((parsed (cached-source file))
+                           (last (max 0 (1- (length (src:source-string (src:parsed-source-text parsed)))))))
+                      (format nil "~A:~A" (relative-name file) (position-string parsed (min pos last)))))
+                   ;; 0.8.0: other runtimes give a line; their files are not Lisp to parse
+                   ((and line file) (format nil "~A:~D" (relative-name file) line))
+                   (line (format nil "line ~D" line))
+                   (t (format nil "~A~@[ @~D~]" file pos)))))))
 
 (defun render-compile (result &key (label "compile"))
   (if (typep result 'repl:debugger-state)

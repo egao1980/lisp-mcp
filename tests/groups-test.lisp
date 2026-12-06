@@ -84,11 +84,12 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (not (search "lisp-source://" instructions)))
     (ok (member "repl://{connection}/debugger" templates :test #'string=))
     (ok (not (member "lisp-source:///{+path}" templates :test #'string=)))
-    (ok (< bytes 13000) (format nil "image catalog ~D bytes" bytes))))
+    (ok (< bytes 14000) (format nil "image catalog ~D bytes" bytes))))
 
 (deftest each-group-alone
   ;; size budget per group, in bytes of the tools/list response
-  (loop for (group budget) in '(("source" 2000) ("edit" 3800) ("output" 600) ("repl" 6500)
+  ;; 0.8.0: repl 6500 → 7600 (the other runtimes)
+  (loop for (group budget) in '(("source" 2000) ("edit" 3800) ("output" 600) ("repl" 7600)
                                 ("debug" 3000) ("inspect" 2300) ("jobs" 1000))
         do (multiple-value-bind (instructions names bytes) (stdio-catalog group)
              (ok names)
@@ -101,10 +102,14 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 
 (deftest whole-catalog-budget
   (multiple-value-bind (instructions names bytes) (stdio-catalog nil)
-    (ok (= (length names) 56) (format nil "~D tools" (length names)))
-    ;; 0.4.1 sent 36.8 KB for 63 tools; half of that at most
-    (ok (<= bytes 18400) (format nil "catalog ~D bytes" bytes))
+    (ok (= (length names) 57) (format nil "~D tools" (length names)))
+    ;; 0.4.1 sent 36.8 KB for 63 tools; half of that at most.
+    ;; 0.8.0: +0.8 KB for the other runtimes (repl-trace, backend / program /
+    ;; token / url, `context` next to `package`)
+    (ok (<= bytes 19200) (format nil "catalog ~D bytes" bytes))
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
-    (ok (<= (length instructions) 1750) (format nil "instructions ~D chars" (length instructions)))
-    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"))
+    ;; 0.8.0: +150 for the runtimes and `context`
+    (ok (<= (length instructions) 1900) (format nil "instructions ~D chars" (length instructions)))
+    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
+                    "python" "context is package"))
       (ok (search part instructions) part))))

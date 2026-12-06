@@ -76,18 +76,6 @@ its default in seconds.")
   (format nil "Still running as job ~A (~D s); do not start another copy while it is running; the result is reported when done (or call job-status / job-wait).~%"
           (job-id job) (job-seconds job)))
 
-(defun job-connection-of (args)
-  "→ (values connection thread) the call ARGS will run on, NIL when unknown yet
-(the handler then signals why)."
-  (let ((channel (arg-string args "channel")))
-    (cond (channel
-           (let ((ch (bt2:with-lock-held ((state-lock *state*))
-                       (gethash channel (state-channels *state*)))))
-             (and ch (values (repl:repl-channel-connection ch) (repl:repl-channel-thread ch)))))
-          (t (bt2:with-lock-held ((state-lock *state*))
-               (let ((name (or (arg-string args "connection") (state-default-connection *state*))))
-                 (and name (values (gethash name (state-connections *state*)) nil))))))))
-
 (defun forget-finished-jobs (state)
   "Drop finished jobs past *FINISHED-JOBS-KEPT*. Call with the state lock held."
   (let ((kept 0))
@@ -265,6 +253,9 @@ with the same tool and arguments is not started again."
            (format nil "Job ~A is not running (~(~A~))~%" (job-id job) (job-state job)))
           ((null (job-connection job))
            (error 'bad-argument :message (format nil "Job ~A has no connection to interrupt" (job-id job))))
-          (t (repl:repl-interrupt (job-connection job) :thread (job-interrupt-thread job))
-             (format nil "Interrupt sent to job ~A; it reports the debugger state (job-status / job-wait).~%"
+          (t (handler-case (repl:repl-interrupt (job-connection job) :thread (job-interrupt-thread job))
+               ;; 0.8.0: a runtime without interrupt (plain sh); name the job's own connection
+               (repl:repl-not-supported (e)
+                 (error (capability-missing "job-cancel" e (job-connection job)))))
+             (format nil "Interrupt sent to job ~A; it reports the debugger state or an aborted result (job-status / job-wait).~%"
                      (job-id job))))))

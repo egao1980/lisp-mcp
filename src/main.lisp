@@ -17,7 +17,7 @@
 
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
-[--spawn swank|slynk] [--attach HOST:PORT] [--backend swank|slynk]
+[--spawn swank|slynk|python|node|shell|powershell] [--attach HOST:PORT] [--backend swank|slynk]
 [--max-output-lines N] [--max-output-chars N] (or LISP_MCP_MAX_OUTPUT_LINES / _CHARS)
 [--verbose] (or LISP_MCP_VERBOSE=1): verbose output by default.
 [--tools GROUPS] (or LISP_MCP_TOOLS): comma list of source, edit, output, repl,
@@ -31,7 +31,7 @@ debug, inspect, jobs, or the presets code (source,edit,output), image
     (configure-output-limits :lines (getf opts :max-output-lines) :chars (getf opts :max-output-chars)
                              :verbose (getf opts :verbose))
     (alexandria:when-let ((backend (getf opts :spawn)))
-      (let ((c (spawn-image-for-root (backend-named backend) (state-root *state*))))
+      (let ((c (spawn-session (mcp:json-object "backend" backend))))
         (add-connection (fresh-connection-name backend) c)))
     (alexandria:when-let ((attach (getf opts :attach)))
       (let* ((colon (position #\: attach :from-end t))
