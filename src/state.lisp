@@ -38,11 +38,19 @@ drops hints, long backtraces, diffs of written edits and passing test lines.")
    (system :initarg :system :reader backend-missing-system
            :documentation "The repl-protocol backend system of the runtime.")
    (missing :initarg :missing :initform nil :reader backend-missing-dependency
-            :documentation "A system it needs that was not found, when that is what failed."))
+            :documentation "A system it needs that was not found, when that is what failed.")
+   (floor :initarg :floor :initform nil :reader backend-missing-floor
+          :documentation "The oldest version this server drives, when the installed one is older.")
+   (found :initarg :found :initform nil :reader backend-missing-found
+          :documentation "The installed version, when it is older than the floor."))
   (:report (lambda (c s)
-             (format s "Backend ~A needs the system ~A, which is not installed where this server finds systems~@[ (its dependency ~A is missing)~]. Install ~A next to lisp-mcp (a cl-repo install root: the launcher's :with list) and call again."
-                     (backend-missing-runtime c) (backend-missing-system c)
-                     (backend-missing-dependency c) (backend-missing-system c))))
+             (if (backend-missing-floor c)
+                 (format s "Backend ~A needs the system ~A ~A or newer; ~A is installed. Install the newer one next to lisp-mcp and call again."
+                         (backend-missing-runtime c) (backend-missing-system c)
+                         (backend-missing-floor c) (backend-missing-found c))
+                 (format s "Backend ~A needs the system ~A, which is not installed where this server finds systems~@[ (its dependency ~A is missing)~]. Install ~A next to lisp-mcp (a cl-repo install root: the launcher's :with list) and call again."
+                         (backend-missing-runtime c) (backend-missing-system c)
+                         (backend-missing-dependency c) (backend-missing-system c)))))
   (:documentation "0.8.0: the non-Lisp runtimes are optional systems, looked up when asked for."))
 
 (define-condition capability-missing (lisp-mcp-error)

@@ -9,24 +9,33 @@
 (defparameter *backends*
   '(("swank" "repl-backend-swank" "MAKE-SWANK-BACKEND" :image)
     ("slynk" "repl-backend-slynk" "MAKE-SLYNK-BACKEND" :image)
-    ("python" "repl-backend-python" "MAKE-PYTHON-BACKEND" :command)
+    ;; 0.1.2: look-ups stopped importing their `context` module (read tools must not run code)
+    ("python" "repl-backend-python" "MAKE-PYTHON-BACKEND" :command "0.1.2")
     ("node" "repl-backend-cdp" "MAKE-CDP-BACKEND" :command)
     ("page" "repl-backend-cdp" "MAKE-CDP-BACKEND" nil)
     ("shell" "repl-backend-shell" "MAKE-SHELL-BACKEND" :program)
     ("powershell" "repl-backend-powershell" "MAKE-POWERSHELL-BACKEND" :command))
-  "The `backend` values: (name system constructor spawn). The system's package
-has its name. SPAWN says how repl-spawn starts one: :IMAGE (a Lisp image,
-SPAWN-IMAGE-FOR-ROOT), :COMMAND / :PROGRAM (the constructor's key for the
-interpreter), NIL (attach only). swank and slynk come with lisp-mcp; the others
-are optional systems, loaded when first asked for (ENSURE-BACKEND-SYSTEM).")
+  "The `backend` values: (name system constructor spawn [floor]). The system's
+package has its name. SPAWN says how repl-spawn starts one: :IMAGE (a Lisp
+image, SPAWN-IMAGE-FOR-ROOT), :COMMAND / :PROGRAM (the constructor's key for
+the interpreter), NIL (attach only). FLOOR is the oldest version of the system
+this server drives. swank and slynk come with lisp-mcp; the others are optional
+systems, loaded when first asked for (ENSURE-BACKEND-SYSTEM).")
 
 (defvar *backend-load-lock* (bt2:make-lock :name "lisp-mcp backend load"))
 
-(defun ensure-backend-system (backend system)
+(defun ensure-backend-system (backend system &optional floor)
   "The package of SYSTEM, the repl-protocol backend behind the `backend` value
 BACKEND; the system is loaded first when its package is not there. Signals
-BACKEND-MISSING when ASDF does not find it, or a system it depends on."
-  (flet ((backend-package () (find-package (string-upcase system))))
+BACKEND-MISSING when ASDF does not find it, or a system it depends on, or when
+it is older than FLOOR (a version string)."
+  (flet ((backend-package () (find-package (string-upcase system)))
+         (check-floor ()
+           (let ((found (asdf:find-system system nil)))
+             (when (and floor found (not (asdf:version-satisfies found floor)))
+               (error 'backend-missing :runtime backend :system system :floor floor
+                                       :found (asdf:component-version found))))))
+    (check-floor)
     (or (backend-package)
         (bt2:with-lock-held (*backend-load-lock*)
           (or (backend-package)
@@ -52,10 +61,11 @@ BACKEND-MISSING when ASDF does not find it, or a system it depends on."
 
 (defun backend-named (name &rest initargs)
   "A repl-protocol backend for the `backend` value NAME (default swank), made
-with INITARGS. Signals BACKEND-MISSING when its system is not installed."
-  (destructuring-bind (backend system constructor spawn) (backend-entry name)
+with INITARGS. Signals BACKEND-MISSING when its system is not installed or is
+older than the entry's floor."
+  (destructuring-bind (backend system constructor spawn &optional floor) (backend-entry name)
     (declare (ignore spawn))
-    (apply (uiop:find-symbol* constructor (ensure-backend-system backend system)) initargs)))
+    (apply (uiop:find-symbol* constructor (ensure-backend-system backend system floor)) initargs)))
 
 (defun conn (args) (find-connection (arg-string args "connection")))
 

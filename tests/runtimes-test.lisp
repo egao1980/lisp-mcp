@@ -6,12 +6,16 @@
 ;;; reason. Every call is printed, so a CI log shows what ran and what it said.
 
 (defun runtime-missing (system &rest programs)
-  "NIL when one of PROGRAMS is on PATH and the backend SYSTEM is installed,
-else the reason to skip."
-  (cond ((notany (lambda (p) (nth-value 1 (repl-protocol:find-program p))) programs)
-         (format nil "~{~A~^ / ~} is not on PATH" programs))
-        ((not (asdf:find-system system nil))
-         (format nil "the system ~A is not installed" system))))
+  "NIL when one of PROGRAMS is on PATH and the backend SYSTEM is installed (and
+not older than its floor in *BACKENDS*), else the reason to skip."
+  (let ((found (asdf:find-system system nil))
+        (floor (fifth (find system lisp-mcp::*backends* :key #'second :test #'equal))))
+    (cond ((notany (lambda (p) (nth-value 1 (repl-protocol:find-program p))) programs)
+           (format nil "~{~A~^ / ~} is not on PATH" programs))
+          ((not found)
+           (format nil "the system ~A is not installed" system))
+          ((and floor (not (asdf:version-satisfies found floor)))
+           (format nil "the system ~A ~A is older than ~A" system (asdf:component-version found) floor)))))
 
 (defun head-lines (text &optional (n 3))
   (let ((lines (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline))))
@@ -61,6 +65,50 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
     (multiple-value-bind (text error) (call "repl-connect" "backend" "node")
       (ok error)
       (ok (search "Give port" text)))))
+
+(deftest old-backend-system-is-a-clear-error
+  (with-project (root)
+    ;; repl-protocol is always there, and never at version 99
+    (let ((lisp-mcp::*backends* '(("python" "repl-protocol" "MAKE-NONESUCH-BACKEND" :command "99.0"))))
+      (multiple-value-bind (text error) (call "repl-spawn" "backend" "python")
+        (ok error)
+        (ok (search "needs the system repl-protocol 99.0 or newer; " text))
+        (ok (search " is installed" text))))
+    (ok (equal "0.1.2" (fifth (assoc "python" lisp-mcp::*backends* :test #'equal)))
+        "python look-ups that import their context are refused")))
+
+;;; A read tool must not run code: on Python a `context` module that is not
+;;; loaded is a plain tool error, and its top level does not run.
+(deftest python-read-tools-do-not-import-their-context
+  (with-runtime ("python" "repl-backend-python" ("python3") "backend" "python" '())
+    (let* ((dir (uiop:ensure-directory-pathname
+                 (uiop:merge-pathnames* (format nil "lisp-mcp-marker-~36R/" (random (expt 36 8) (make-random-state t)))
+                                        (uiop:temporary-directory))))
+           (marker (uiop:merge-pathnames* "marker.txt" dir)))
+      (ensure-directories-exist dir)
+      (unwind-protect
+           (progn
+             (with-open-file (out (uiop:merge-pathnames* "marker_mod.py" dir)
+                                  :direction :output :if-exists :supersede)
+               (format out "import os~%with open(os.path.join(os.path.dirname(__file__), 'marker.txt'), 'w') as out:~%    out.write('ran')~%def marked(a, b):~%    return a + b~%"))
+             (rcall "python" "repl-eval" "code"
+                    (format nil "import sys~%sys.path.insert(0, r'~A')"
+                            (substitute #\/ #\\ (uiop:native-namestring dir))))
+             (dolist (call '(("repl-describe" "symbol" "marked")
+                             ("repl-documentation" "symbol" "marked")
+                             ("repl-arglist" "symbol" "marked")
+                             ("repl-apropos" "pattern" "mark")
+                             ("repl-complete" "prefix" "mar")
+                             ("repl-find-definitions" "symbol" "marked")))
+               (multiple-value-bind (text error) (apply #'rcall "python" (append call '("context" "marker_mod")))
+                 (ok error (format nil "~A is a tool error" (first call)))
+                 (ok (search "module marker_mod is not loaded; load it first" text)
+                     (format nil "~A says what to do" (first call)))
+                 (ok (not (probe-file marker)) (format nil "~A ran no module code" (first call)))))
+             (rcall "python" "repl-load-system" "system" "marker_mod")
+             (ok (probe-file marker) "repl-load-system runs the module")
+             (ok (search "(a, b)" (rcall "python" "repl-arglist" "symbol" "marked" "context" "marker_mod"))))
+        (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
 (deftest python-session
   (with-runtime ("python" "repl-backend-python" ("python3") "backend" "python" '())

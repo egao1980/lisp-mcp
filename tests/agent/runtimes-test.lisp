@@ -6,12 +6,16 @@
 ;;; is on PATH and its backend system is installed; otherwise it is skipped.
 
 (defun runtime-missing (system &rest programs)
-  "NIL when one of PROGRAMS is on PATH and the backend SYSTEM is installed,
-else the reason to skip."
-  (cond ((notany (lambda (p) (nth-value 1 (repl:find-program p))) programs)
-         (format nil "~{~A~^ / ~} is not on PATH" programs))
-        ((not (asdf:find-system system nil))
-         (format nil "the system ~A is not installed" system))))
+  "NIL when one of PROGRAMS is on PATH and the backend SYSTEM is installed (and
+not older than its floor in *BACKENDS*), else the reason to skip."
+  (let ((found (asdf:find-system system nil))
+        (floor (fifth (find system lisp-mcp::*backends* :key #'second :test #'equal))))
+    (cond ((notany (lambda (p) (nth-value 1 (repl:find-program p))) programs)
+           (format nil "~{~A~^ / ~} is not on PATH" programs))
+          ((not found)
+           (format nil "the system ~A is not installed" system))
+          ((and floor (not (asdf:version-satisfies found floor)))
+           (format nil "the system ~A ~A is older than ~A" system (asdf:component-version found) floor)))))
 
 (defun said (runtime what text)
   "Print what a call answered (a CI log then shows what ran). → TEXT"
