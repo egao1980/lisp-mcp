@@ -110,6 +110,27 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
              (ok (search "(a, b)" (rcall "python" "repl-arglist" "symbol" "marked" "context" "marker_mod"))))
         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))))
 
+;;; On Node.js a look-up name is a name, not code: an expression is a plain
+;;; tool error and nothing runs.
+(deftest node-read-tools-do-not-evaluate-their-name
+  (with-runtime ("node" "repl-backend-cdp" ("node") "backend" "node" '())
+    (rcall "node" "repl-eval" "code"
+           "globalThis.hits = []; globalThis.o = { get boom() { hits.push('getter'); return 1 }, plain: 2 }; function f(a, b) { return a + b }; 0")
+    (dolist (call '(("repl-describe" "symbol" "hits.push(1)")
+                    ("repl-arglist" "symbol" "(hits.push(1), f)")
+                    ("repl-find-definitions" "symbol" "(hits.push(1), f)")
+                    ("repl-complete" "prefix" "hits.push(1).to")))
+      (multiple-value-bind (text error) (apply #'rcall "node" call)
+        (ok error (format nil "~A is a tool error" (first call)))
+        (ok (search "a look-up takes a name such as a.b.c; use repl-eval for an expression" text)
+            (format nil "~A says what to do" (first call)))))
+    (multiple-value-bind (text error) (rcall "node" "repl-describe" "symbol" "o.boom")
+      (ok error "a getter that changes something is a tool error")
+      (ok (search "would run code (a getter or proxy); use repl-eval" text)))
+    (ok (search "=> '[]'" (rcall "node" "repl-eval" "code" "JSON.stringify(hits)")) "hits stays empty")
+    (ok (search "o.plain: number" (rcall "node" "repl-describe" "symbol" "o.plain")))
+    (ok (search "(a, b)" (rcall "node" "repl-arglist" "symbol" "f")))))
+
 (deftest python-session
   (with-runtime ("python" "repl-backend-python" ("python3") "backend" "python" '())
     (let ((list (rcall "python" "repl-list")))

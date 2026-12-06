@@ -9,10 +9,12 @@
 (defparameter *backends*
   '(("swank" "repl-backend-swank" "MAKE-SWANK-BACKEND" :image)
     ("slynk" "repl-backend-slynk" "MAKE-SLYNK-BACKEND" :image)
-    ;; 0.1.2: look-ups stopped importing their `context` module (read tools must not run code)
+    ;; floors: read tools must not run code
+    ;; python 0.1.2: look-ups stopped importing their `context` module
     ("python" "repl-backend-python" "MAKE-PYTHON-BACKEND" :command "0.1.2")
-    ("node" "repl-backend-cdp" "MAKE-CDP-BACKEND" :command)
-    ("page" "repl-backend-cdp" "MAKE-CDP-BACKEND" nil)
+    ;; cdp 0.1.1: a look-up name stopped being an expression to evaluate
+    ("node" "repl-backend-cdp" "MAKE-CDP-BACKEND" :command "0.1.1")
+    ("page" "repl-backend-cdp" "MAKE-CDP-BACKEND" nil "0.1.1")
     ("shell" "repl-backend-shell" "MAKE-SHELL-BACKEND" :program)
     ("powershell" "repl-backend-powershell" "MAKE-POWERSHELL-BACKEND" :command))
   "The `backend` values: (name system constructor spawn [floor]). The system's
