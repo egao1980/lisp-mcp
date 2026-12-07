@@ -89,3 +89,49 @@
                                  "lisp-source:///src/demo.lisp")))
         (ok (search "defun caller"
                     (gethash "text" (elt (gethash "contents" (gethash "result" (first messages))) 0))))))))
+
+(defun free-port ()
+  (let ((socket (usocket:socket-listen "127.0.0.1" 0 :reuse-address t)))
+    (prog1 (usocket:get-local-port socket) (usocket:socket-close socket))))
+
+(defun raw-http-post (port body &key (timeout 30))
+  "POST BODY (ASCII JSON) to http://127.0.0.1:PORT/ with a plain socket; → the whole response text."
+  (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type 'character :timeout timeout))
+        (crlf (coerce '(#\Return #\Newline) 'string)))
+    (unwind-protect
+         (let ((stream (usocket:socket-stream socket)))
+           (format stream "POST / HTTP/1.1~AHost: 127.0.0.1:~D~AContent-Type: application/json~AAccept: application/json, text/event-stream~AContent-Length: ~D~AConnection: close~A~A~A"
+                   crlf port crlf crlf crlf (length body) crlf crlf crlf body)
+           (finish-output stream)
+           (with-output-to-string (out)
+             (loop for line = (read-line stream nil) while line
+                   do (write-line line out))))
+      (usocket:socket-close socket))))
+
+(deftest http-main-keeps-serving
+  ;; lisp-mcp#45: MAIN with --transport http returned as soon as the listener
+  ;; ran, so a saved executable or the .ros script exited at once
+  (with-project (root)
+    (let* ((port (free-port))
+           (returned nil)
+           (thread (bt2:make-thread
+                    (lambda ()
+                      (lisp-mcp:main :args (list "--transport" "http" "--port" (princ-to-string port)
+                                                 "--root" (namestring root)))
+                      (setf returned t))
+                    :name "lisp-mcp main over http")))
+      (unwind-protect
+           (progn
+             (loop repeat 200 until lisp-mcp::*http-server* do (sleep 0.05))
+             (ok lisp-mcp::*http-server* "MAIN started the HTTP server")
+             (sleep 1)
+             (ok (not returned) "MAIN keeps running while the server runs")
+             (ok (search "serverInfo" (raw-http-post port (legacy-initialize 1)))
+                 "initialize is answered over HTTP")
+             (http-server-protocol:stop lisp-mcp::*http-server*)
+             (loop repeat 100 until returned do (sleep 0.05))
+             (ok returned "MAIN returns once the server stops"))
+        (when (bt2:thread-alive-p thread)
+          (alexandria:when-let ((server lisp-mcp::*http-server*))
+            (http-server-protocol:stop server))
+          (bt2:join-thread thread))))))

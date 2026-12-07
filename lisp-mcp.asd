@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "egao1980"
   :license "MIT"
@@ -44,10 +44,13 @@
 
 (defsystem "lisp-mcp/http"
   :description "Streamable HTTP transport for lisp-mcp"
-  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")))
+  ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
+  ;; which it loads at run time: depend on it, so it is installed with the transport
+  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")
+               "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove")
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -64,7 +67,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "egao1980"
   :license "MIT"

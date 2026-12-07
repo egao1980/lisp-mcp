@@ -15,6 +15,21 @@
                      out)))
         finally (return (nreverse out))))
 
+(defvar *http-server* nil
+  "The http-server-protocol server MAIN started for --transport http, while it runs.")
+
+(defun wait-for-http-server (server &key (poll 0.5))
+  "Block while SERVER runs; stop it when the wait ends, also on an interrupt
+(C-c, SIGINT) or a process exit (SIGTERM). → NIL"
+  (unwind-protect
+       (handler-case
+           (loop while (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "RUNNING-P" server)
+                 do (sleep poll))
+         #+sbcl (sb-sys:interactive-interrupt () nil))
+    (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "STOP" server)
+    (setf *http-server* nil))
+  nil)
+
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
 [--spawn swank|slynk|python|node|shell|powershell] [--attach HOST:PORT] [--backend swank|slynk]
@@ -40,12 +55,17 @@ debug, inspect, jobs, or the presets code (source,edit,output), image
                                    :port (parse-integer attach :start (if colon (1+ colon) 0)))))
         (add-connection "attached-1" c)))
     (if (string-equal (getf opts :transport "stdio") "http")
-        (progn
+        (let ((host (getf opts :host "127.0.0.1"))
+              (port (parse-integer (getf opts :port "3000"))))
           (unless (find-package "MCP-BACKEND-STREAMABLE-HTTP")
             (asdf:load-system "lisp-mcp/http"))
           (uiop:symbol-call "MCP-BACKEND-STREAMABLE-HTTP" "USE-STREAMABLE-HTTP-MCP-BACKEND")
-          (mcp:mcp-serve server :host (getf opts :host "127.0.0.1")
-                                :port (parse-integer (getf opts :port "3000"))))
+          ;; the backend's serve returns once the listener runs: wait here, or the
+          ;; process (a saved executable, the .ros script) ends with MAIN
+          (setf *http-server* (mcp:mcp-serve server :host host :port port))
+          (format *error-output* "~&lisp-mcp: listening on http://~A:~D/~%" host port)
+          (finish-output *error-output*)
+          (wait-for-http-server *http-server*))
         (progn
           (mcp-backend-stdio:use-stdio-mcp-backend)
           (mcp:mcp-serve server)))))

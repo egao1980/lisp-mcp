@@ -50,6 +50,16 @@ ERROR) FORM signals, or NIL when it returns."
 (defun read-project-file (root name)
   (uiop:read-file-string (merge-pathnames name root) :external-format :utf-8))
 
+(defun remove-directory (root &optional (seconds 10))
+  "Delete the tree ROOT. Windows refuses while a spawned image that is still
+exiting holds a file in it, so retry for SECONDS."
+  (loop with deadline = (+ (get-internal-real-time) (* seconds internal-time-units-per-second))
+        do (handler-case
+               (return (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+             (file-error (e)
+               (when (> (get-internal-real-time) deadline) (error e))
+               (sleep 0.2)))))
+
 (defun call-with-tools (keys files fn)
   (let ((root (fresh-directory)) (tools nil))
     (unwind-protect
@@ -58,7 +68,7 @@ ERROR) FORM signals, or NIL when it returns."
            (setf tools (apply #'make-lisp-tools :root root keys))
            (funcall fn tools root))
       (when tools (ignore-errors (close-lisp-tools tools)))
-      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+      (remove-directory root))))
 
 (defmacro with-tools ((tools root &rest keys) files &body body)
   "TOOLS: a LISP-TOOLS over a fresh ROOT holding FILES ((name text) …), made
