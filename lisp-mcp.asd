@@ -44,7 +44,10 @@
 
 (defsystem "lisp-mcp/http"
   :description "Streamable HTTP transport for lisp-mcp"
-  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")))
+  ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
+  ;; which it loads at run time: depend on it, so it is installed with the transport
+  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")
+               "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads")
