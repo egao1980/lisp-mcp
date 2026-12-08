@@ -91,7 +91,7 @@ next call can succeed without another read."
   (let ((text (src:parsed-source-text parsed)))
     (flet ((entry-line (e)
              (let ((node (src:outline-entry-node e)))
-               (format nil "~(~A~) ~(~A~)  ~A L~D" (src:outline-entry-kind e) (src:outline-entry-name e)
+               (format nil "\"~(~A~) ~(~A~)\"  ~A, line ~D" (src:outline-entry-kind e) (src:outline-entry-name e)
                        (located-string node) (src:offset-line-column text (src:node-start node))))))
       (case (first locator)
         (:definition
@@ -125,7 +125,34 @@ next call can succeed without another read."
     (src:locate parsed (parse-locator locator))))
 
 (defun project-sources (&key (progress-message "Reading"))
-  (call-with-progress (project-files) progress-message #'cached-source))
+  "Parsed sources of every project file. One that vanished since the listing
+or cannot be read is left out (and dropped from the cache), so it cannot fail
+a call on another file. Second value: ((relative-name . reason) …) for those."
+  (let ((skipped '()))
+    (values (remove nil (call-with-progress
+                         (project-files) progress-message
+                         (lambda (file)
+                           (handler-case (cached-source file)
+                             (error (e)
+                               (forget-source file)
+                               (push (cons (relative-name file)
+                                           (if (probe-file file)
+                                               (substitute #\Space #\Newline (princ-to-string e))
+                                               "deleted"))
+                                     skipped)
+                               nil)))))
+            (nreverse skipped))))
+
+(defun skipped-note (skipped)
+  "A note naming the project files PROJECT-SOURCES left out, or \"\"."
+  (if (null skipped)
+      ""
+      (format nil "(skipped ~D project file~:P that could not be read:~{~%  ~A~})~%"
+              (length skipped)
+              (loop for (name . reason) in (subseq skipped 0 (min 5 (length skipped)))
+                    collect (format nil "~A: ~A" name
+                                    (if (> (length reason) 160) (format nil "~A…" (subseq reason 0 160)) reason))))))
+
 
 ;;; Source tools (read only)
 
@@ -207,8 +234,13 @@ used, so nothing is interned."
                                  for rule = (find name src:*lint-rules* :key #'symbol-name :test #'string-equal)
                                  unless rule do (error 'bad-argument :message (format nil "Unknown rule ~A" name))
                                  collect rule))))
-           (model (and rules (project-model (project-sources)))))
-      (render-diagnostics parsed name :lint (and rules (src:lint parsed :rules rules :model model))))))
+           (skipped '())
+           (model (and rules (multiple-value-bind (sources missed) (project-sources)
+                               (setf skipped missed)
+                               (project-model sources)))))
+      (concatenate 'string
+                   (render-diagnostics parsed name :lint (and rules (src:lint parsed :rules rules :model model)))
+                   (skipped-note skipped)))))
 
 (defun symbol-args (args)
   (let ((symbol (require-arg args "symbol")))
@@ -245,40 +277,42 @@ used, so nothing is interned."
           )
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
-    (let* ((sources (project-sources))
-           (model (project-model sources))
-           (defs (src:find-definitions model package name :sources sources)))
-      (concatenate
-       'string
-       (if defs
-           (with-text (s)
-             (loop for (ps . entry) in defs
-                   for node = (src:outline-entry-node entry)
-                   do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
-                              (position-string ps (src:node-start node))
-                              (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-string node))))
-           (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length sources)))
-       (live-section args "definitions"
-                     (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name)))))))))
+    (multiple-value-bind (sources skipped) (project-sources)
+      (let* ((model (project-model sources))
+             (defs (src:find-definitions model package name :sources sources)))
+        (concatenate
+         'string
+         (if defs
+             (with-text (s)
+               (loop for (ps . entry) in defs
+                     for node = (src:outline-entry-node entry)
+                     do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
+                                (position-string ps (src:node-start node))
+                                (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-string node))))
+             (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length sources)))
+         (skipped-note skipped)
+         (live-section args "definitions"
+                       (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name))))))))))
 
 (define-tool "source-find-references"
     (args :description "References to a symbol, defpackage designators included.")
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
-    (let* ((sources (project-sources))
-           (model (project-model sources))
-           (refs (src:find-references model package name :sources sources)))
-      (concatenate
-       'string
-       (with-text (s)
-         (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
-         (loop for (ps . node) in refs
-               do (format s "  ~A:~A ~A~%" (relative-name (src:parsed-source-path ps))
-                          (position-string ps (src:node-start node)) (src:node-text node))))
-       (live-section args "who-calls"
-                     (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
-       (live-section args "who-references"
-                     (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name)))))))))
+    (multiple-value-bind (sources skipped) (project-sources)
+      (let* ((model (project-model sources))
+             (refs (src:find-references model package name :sources sources)))
+        (concatenate
+         'string
+         (with-text (s)
+           (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
+           (loop for (ps . node) in refs
+                 do (format s "  ~A:~A ~A~%" (relative-name (src:parsed-source-path ps))
+                            (position-string ps (src:node-start node)) (src:node-text node))))
+         (skipped-note skipped)
+         (live-section args "who-calls"
+                       (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
+         (live-section args "who-references"
+                       (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name))))))))))
 
 (define-tool "source-packages"
     (args :description "Packages the project defines: nicknames, uses, exports, location.")

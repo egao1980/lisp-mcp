@@ -30,6 +30,29 @@
     (setf *http-server* nil))
   nil)
 
+;;; #27: macOS editors with an in-process crash reporter (Zed) hand their Mach
+;;; task exception port to the processes they spawn. SBCL gets its traps
+;;; (brk on arm64: pending interrupts, internal errors, breakpoints) as
+;;; signals only when no port takes them, so with that port in place a trap
+;;; repeats forever and the server spins. MAIN clears the ports for the
+;;; exception types the kernel maps to signals (BAD_ACCESS, BAD_INSTRUCTION,
+;;; ARITHMETIC, EMULATION, SOFTWARE, BREAKPOINT: mask #x7e) with
+;;; MACH_PORT_NULL, EXCEPTION_DEFAULT and THREAD_STATE_NONE; spawned images
+;;; inherit the cleared ports. Same call as cl-repo's launcher (cl-repository#152).
+
+(defun reset-inherited-exception-ports ()
+  "Clear this task's Mach exception ports for the signal-mapped exception
+types (SBCL on macOS). → T when the call succeeded, NIL elsewhere or on failure."
+  #+(and sbcl darwin)
+  (ignore-errors
+   (zerop (sb-alien:alien-funcall
+           (sb-alien:extern-alien "task_set_exception_ports"
+                                  (function sb-alien:int sb-alien:unsigned sb-alien:unsigned
+                                            sb-alien:unsigned sb-alien:int sb-alien:int))
+           (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned)
+           #x7e 0 1 #+arm64 5 #-arm64 13)))
+  #-(and sbcl darwin) nil)
+
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
 [--spawn swank|slynk|python|node|shell|powershell] [--attach HOST:PORT] [--backend swank|slynk]
@@ -38,6 +61,7 @@
 [--tools GROUPS] (or LISP_MCP_TOOLS): comma list of source, edit, output, repl,
 debug, inspect, jobs, or the presets code (source,edit,output), image
 (repl,debug,inspect,jobs,output) and all (the default)."
+  (reset-inherited-exception-ports) ; #27, before anything traps
   (let* ((opts (parse-cli args))
          (root (or (getf opts :root) (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))
          (tools (let ((spec (or (getf opts :tools) (uiop:getenv "LISP_MCP_TOOLS"))))

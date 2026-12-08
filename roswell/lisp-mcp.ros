@@ -1,7 +1,9 @@
 #!/bin/sh
 #|-*- mode:lisp -*-|#
 #|
-exec ros +Q -- $0 "$@"
+# macOS (#27): clear inherited Mach exception ports before Roswell starts, as
+# cl-repo does; MAIN clears them again for a dumped executable.
+exec ros +Q -e '(progn #+(and sbcl darwin) (sb-alien:alien-funcall (sb-alien:extern-alien "task_set_exception_ports" (function sb-alien:int sb-alien:unsigned sb-alien:unsigned sb-alien:unsigned sb-alien:int sb-alien:int)) (sb-alien:extern-alien "mach_task_self_" sb-alien:unsigned) #x7e 0 1 #+arm64 5 #-arm64 13))' -- $0 "$@"
 |#
 ;;; Its own top-level form: under +Q ASDF loads here, and the next form names
 ;;; asdf: symbols, which the reader needs before it runs.

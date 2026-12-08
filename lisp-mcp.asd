@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.8.1"
+  :version "0.9.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "egao1980"
   :license "MIT"
@@ -67,7 +67,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.8.1"
+  :version "0.9.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "egao1980"
   :license "MIT"

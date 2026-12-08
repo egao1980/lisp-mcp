@@ -58,7 +58,7 @@
 ;;;   frames      (:debugger) ((index description) …), the top
 ;;;               +IMAGE-EVENT-FRAMES+ at most
 ;;;   job         (:job) the job id "jN", else NIL
-;;;   job-state   (:job) :done or :failed, else NIL
+;;;   job-state   (:job) :done, :failed or :debugger, else NIL
 ;;;   text        the message the model gets (below); "" for :debugger-return
 ;;;
 ;;; The text (one user turn; the tag is +IMAGE-EVENT-TAG+)
@@ -72,9 +72,11 @@
 ;;;   In :OBSERVE mode the last line before the closing tag is instead:
 ;;;     This source is in observe mode: it cannot choose a restart. Tell the user which restart you would choose and why.
 ;;;   :job
-;;;     <lisp-image-event kind="job" connection="C" job="jN" state="done|failed">
-;;;     Job jN (<LISP-MCP::JOB-SUMMARY>) finished|failed after S s:
+;;;     <lisp-image-event kind="job" connection="C" job="jN" state="done|failed|debugger">
+;;;     Job jN (<LISP-MCP::JOB-SUMMARY>) finished|failed|is in the debugger after S s:
 ;;;     <the job's result text, trailing newlines trimmed>
+;;;     (debugger only, outside observe mode) Its request waits in the debugger until a restart is chosen: call debug-invoke-restart with connection "C" (debug-backtrace, debug-frame-locals and inspect-condition look first).
+;;;     (debugger only, observe mode) the observe footer of :debugger
 ;;;     </lisp-image-event>
 ;;;   (connection="C" is left out when the job has no connection.) Every line
 ;;;   ends with LF, the closing tag too.
@@ -148,15 +150,20 @@ mode footer instead of the restart one. Pure: no wire call."
                         connection))
             +image-event-tag+)))
 
-(defun %job-event-text (connection job)
-  "The :JOB event text (see the file header) for finished JOB on CONNECTION
-(a name, or NIL)."
+(defun %job-event-text (connection job &key observe)
+  "The :JOB event text (see the file header) for ended JOB on CONNECTION
+(a name, or NIL). OBSERVE: a job in the debugger gets the observe footer."
   (let ((id (lm::job-id job))
         (job-state (lm::job-state job)))
-    (format nil "<~A kind=\"job\"~@[ connection=\"~A\"~] job=\"~A\" state=\"~(~A~)\">~%Job ~A (~A) ~:[finished~;failed~] after ~D s:~%~A~%</~A>~%"
+    (format nil "<~A kind=\"job\"~@[ connection=\"~A\"~] job=\"~A\" state=\"~(~A~)\">~%Job ~A (~A) ~A after ~D s:~%~A~%~@[~A~%~]</~A>~%"
             +image-event-tag+ connection id job-state
-            id (lm::job-summary job) (eq job-state :failed) (lm::job-seconds job)
+            id (lm::job-summary job) (lm::job-end-phrase job-state) (lm::job-seconds job)
             (string-right-trim '(#\Newline) (or (lm::job-result job) ""))
+            (when (eq job-state :debugger)
+              (if observe
+                  +observe-footer+
+                  (format nil "Its request waits in the debugger until a restart is chosen: call debug-invoke-restart~@[ with connection \"~A\"~] (debug-backtrace, debug-frame-locals and inspect-condition look first)."
+                          connection)))
             +image-event-tag+)))
 
 ;;; Making events. The hooks run on the producing thread (the wire's reader,
@@ -264,7 +271,7 @@ ON-IMAGE-EVENT (it is not queued)."
     (%produce tools (make-instance 'image-event
                                    :kind :job :connection name
                                    :job (lm::job-id job) :job-state (lm::job-state job)
-                                   :text (%job-event-text name job)))))
+                                   :text (%job-event-text name job :observe (eq (lisp-tools-mode tools) :observe))))))
 
 (defun %install-image-hooks (tools)
   "Set the hooks of TOOLS' state (MAKE-LISP-TOOLS, with :IMAGE-EVENTS T);

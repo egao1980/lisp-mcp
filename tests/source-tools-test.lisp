@@ -176,7 +176,17 @@ goes after the closing parens."
   (ok (equal (lisp-mcp:parse-locator "comment:12-14") '(:comment 12 14)))
   (ok (equal (lisp-mcp:parse-locator "defmethod print-object (my-class t)")
              '(:definition "defmethod" "print-object" "(my-class t)")))
-  (ok (signals (lisp-mcp:parse-locator "nonsense") 'error)))
+  (ok (signals (lisp-mcp:parse-locator "nonsense") 'error))
+  ;; #24: junk after a locator is refused, not dropped
+  (ok (signals (lisp-mcp:parse-locator "path:7 L18") 'lisp-mcp::bad-argument))
+  (ok (signals (lisp-mcp:parse-locator "line:12x") 'lisp-mcp::bad-argument))
+  (ok (signals (lisp-mcp:parse-locator "line:1:2:3") 'lisp-mcp::bad-argument))
+  (let ((text (handler-case (lisp-mcp:parse-locator "defun parse-amount  path:5 L12")
+                (lisp-mcp::bad-argument (c) (princ-to-string c)))))
+    (ok (search "\"defun parse-amount\" or \"path:5\"" text) text))
+  ;; a close-match line pasted back reads its quoted locator
+  (ok (equal (lisp-mcp:parse-locator "\"defun frob\"  path:3, line 12") '(:definition "defun" "frob")))
+  (ok (equal (lisp-mcp:parse-locator "  path:3 ") '(:path 3))))
 
 (deftest top-level-comments-are-editable
   (with-project (root)
@@ -327,3 +337,57 @@ goes after the closing parens."
                   "expected_hash" (file-digest path) "target_expected_hash" (file-digest other))
           (ok (not error) text)
           (ok (search "defun caller" (alexandria:read-file-into-string other))))))))
+
+(deftest one-bad-project-file-fails-no-other-call
+  ;; #32 / #33: a project file that vanished or cannot be read is skipped
+  ;; (with a note), so it does not fail a call on another file
+  (with-project (root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (let ((bad (write-project-file root "other/bad.lisp" "(defparameter *big* 1d999)
+(defun keep () :ok)
+")))
+      (multiple-value-bind (text error) (call "source-check" "path" "src/demo.lisp")
+        (ok (not error) text)
+        (ok (search "src/demo.lisp" text)))
+      (ok (not (nth-value 1 (call "source-find-references" "symbol" "demo:frob"))))
+      (ok (not (nth-value 1 (call "edit-insert" "path" "src/demo.lisp" "locator" "defun frob"
+                                  "code" "(defun frob2 () 2)" "dry_run" t))))
+      ;; a file the server cached, then deleted: the cache entry is dropped
+      (delete-file bad)
+      (ok (not (nth-value 1 (call "source-check" "path" "src/demo.lisp"))))
+      (ok (not (nth-value 1 (call "edit-insert" "path" "src/demo.lisp" "locator" "defun frob"
+                                  "code" "(defun frob2 () 2)" "dry_run" t)))))
+    ;; a file listed but not readable is named in the note
+    (unless (uiop:os-windows-p)
+      (let ((locked (write-project-file root "other/locked.lisp" "(defun locked () 1)")))
+        (unwind-protect
+             (progn
+               (uiop:run-program (list "chmod" "000" (namestring locked)))
+               ;; root (CI containers) reads it anyway: nothing to test there
+               (if (ignore-errors (with-open-file (in locked) (read-char in nil)) t)
+                   (skip "chmod 000 does not stop this user reading (root)")
+                   (multiple-value-bind (text error) (call "source-check" "path" "src/demo.lisp")
+                     (ok (not error) text)
+                     (ok (search "skipped 1 project file" text) text)
+                     (ok (search "other/locked.lisp" text) text))))
+          (uiop:run-program (list "chmod" "644" (namestring locked))))))))
+
+(deftest file-vanishes-between-listing-and-reading
+  ;; #32 (1): the listing still names a file another process just deleted
+  (with-project (root)
+    (let* ((demo (write-project-file root "src/demo.lisp" *demo*))
+           (gone (merge-pathnames "other/gone.lisp" root))
+           (real (fdefinition 'lisp-mcp::project-files)))
+      (unwind-protect
+           (progn
+             (setf (fdefinition 'lisp-mcp::project-files)
+                   (lambda (&rest args) (declare (ignore args)) (list demo gone)))
+             (multiple-value-bind (sources skipped) (lisp-mcp::project-sources)
+               (ok (= 1 (length sources)))
+               (ok (= 1 (length skipped)))
+               (ok (search "gone.lisp" (car (first skipped))))
+               (ok (equal "deleted" (cdr (first skipped)))))
+             (multiple-value-bind (text error) (call "source-check" "path" "src/demo.lisp")
+               (ok (not error) text)
+               (ok (search "gone.lisp: deleted" text) text)))
+        (setf (fdefinition 'lisp-mcp::project-files) real)))))
