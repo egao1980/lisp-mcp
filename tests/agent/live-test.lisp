@@ -109,3 +109,23 @@
       (ok (has "prod boom" (tool full "debug-state")) "still the owner's after the observer closed")
       (ok (stringp (tool full "debug-invoke-restart" "restart" 0)))
       (ok (wait-until (lambda () (has "Not in the debugger" (tool full "debug-state"))))))))
+
+(deftest-parametrize live-interactive-restart-fails-fast
+    ;; repl-protocol#10: SBCL's USE-VALUE on an undefined function prompts for
+    ;; a form; the prompt fails at once (a nested debugger level) instead of
+    ;; waiting on the image's stdin
+    ((backend) :ids ("swank" "slynk") ("swank") ("slynk"))
+  (with-tools (tools root) '()
+    (tool tools "repl-spawn" "backend" backend)
+    (let ((debug (tool tools "repl-eval" "code" "(no-such-fn-7c1)")))
+      (ok (has "DEBUGGER level 1" debug) debug)
+      (let* ((at (search "[USE-VALUE]" debug))
+             (line-start (and at (1+ (position #\Newline debug :end at :from-end t))))
+             (index (and line-start (parse-integer debug :start line-start :junk-allowed t))))
+        (ok index "USE-VALUE is offered")
+        (when index
+          (let ((r (tool tools "debug-invoke-restart" "restart" index "timeout" 20)))
+            (ng (has "Still running as job" r) r)
+            ;; Swank: END-OF-FILE (level 2); Slynk reads "" as NIL and says so (level 1)
+            (ok (has "DEBUGGER level" r) r)))))
+    (ok (stringp (tool tools "debug-invoke-restart" "restart" 0)))))
