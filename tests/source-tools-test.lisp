@@ -363,10 +363,13 @@ goes after the closing parens."
         (unwind-protect
              (progn
                (uiop:run-program (list "chmod" "000" (namestring locked)))
-               (multiple-value-bind (text error) (call "source-check" "path" "src/demo.lisp")
-                 (ok (not error) text)
-                 (ok (search "skipped 1 project file" text) text)
-                 (ok (search "other/locked.lisp" text) text)))
+               ;; root (CI containers) reads it anyway: nothing to test there
+               (if (ignore-errors (with-open-file (in locked) (read-char in nil)) t)
+                   (skip "chmod 000 does not stop this user reading (root)")
+                   (multiple-value-bind (text error) (call "source-check" "path" "src/demo.lisp")
+                     (ok (not error) text)
+                     (ok (search "skipped 1 project file" text) text)
+                     (ok (search "other/locked.lisp" text) text))))
           (uiop:run-program (list "chmod" "644" (namestring locked))))))))
 
 (deftest file-vanishes-between-listing-and-reading
