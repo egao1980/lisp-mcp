@@ -90,3 +90,22 @@
             "the project and its dependency are loaded")
         (ok (has "=> NIL" (tool tools "repl-eval" "code" "(find-package \"QL\")"))
             "no Quicklisp in the image"))))
+
+(deftest live-observe-keeps-owner-debuggers
+  ;; #22: an observer attached to the image does not take the debugger of a
+  ;; background thread from the owner's connection
+  (with-tools (full root) '()
+    (tool full "repl-spawn")
+    (let* ((r (tool full "repl-eval" "code" "(swank:create-server :port 0 :dont-close t)"))
+           (port (parse-integer r :start (+ 3 (search "=> " r)) :junk-allowed t)))
+      (with-tools (watch root2 :mode :observe) '()
+        (ok (stringp (tool watch "repl-connect" "port" port)))
+        (tool full "repl-eval" "code"
+              "(progn (sb-thread:make-thread (lambda () (sleep 1) (restart-case (error \"prod boom\") (retry-later () 7))) :name \"prod-worker\") t)")
+        (ok (wait-until (lambda () (has "prod boom" (tool full "debug-state"))))
+            "the owner gets the background debugger")
+        (ok (not (has "prod boom" (tool watch "debug-state"))) "the observer does not")
+        (close-lisp-tools watch))
+      (ok (has "prod boom" (tool full "debug-state")) "still the owner's after the observer closed")
+      (ok (stringp (tool full "debug-invoke-restart" "restart" 0)))
+      (ok (wait-until (lambda () (has "Not in the debugger" (tool full "debug-state"))))))))

@@ -83,13 +83,14 @@ job tools as an ai-agent-protocol tool source."))
 
 (declaim (ftype function %install-image-hooks)) ; events.lisp
 
-(defun make-lisp-tools (&key (root (uiop:getcwd)) groups tools (mode :full) observe-allow
+(defun make-lisp-tools (&key (root (uiop:getcwd)) groups (tools :all) (mode :full) observe-allow
                              (needs-approval t) (package "cl-user")
                              (image-events t) on-image-event)
   "A LISP-TOOLS rooted at ROOT (a directory that must exist). GROUPS selects
 lisp-mcp tool groups like its --tools (NIL = all, a keyword list, or a comma
-string with presets \"code\" / \"image\" / \"all\"). TOOLS, when given, keeps
-only those names. MODE is :FULL or :OBSERVE. Unknown groups, tool names or
+string with presets \"code\" / \"image\" / \"all\"). TOOLS is :ALL (the
+default: every tool of the groups) or a list of names to keep; NIL keeps none.
+MODE is :FULL or :OBSERVE. Unknown groups, tool names or
 modes → ERROR. H4b: IMAGE-EVENTS (default T) turns on IMAGE-EVENTs;
 ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp)."
   (check-type mode (member :full :observe))
@@ -99,7 +100,11 @@ ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp)."
              :message (format nil "lisp-tools root ~A is not an existing directory" root)))
     (let* ((state (lm::make-state :root dir :tool-groups groups)) ; unknown group → BAD-ARGUMENT
            (catalog (%catalog state)))
-      (dolist (name tools)
+      (unless (or (eq tools :all) (listp tools))
+        (error 'lm::bad-argument
+               :message (format nil "lisp-tools :tools must be :ALL or a list of tool names, not ~S"
+                                tools)))
+      (dolist (name (if (eq tools :all) '() tools))
         (unless (member name catalog :test #'equal)
           (error 'lm::bad-argument
                  :message (format nil "Unknown tool ~S for groups ~{~(~A~)~^, ~}"
@@ -111,7 +116,7 @@ ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp)."
                      :root (lm:state-root state)
                      :groups (lm::state-tool-groups state)
                      :names (remove-if-not (lambda (name)
-                                             (and (or (null tools) (member name tools :test #'equal))
+                                             (and (or (eq tools :all) (member name tools :test #'equal))
                                                   (or (eq mode :full) (%observe-kind-p name))))
                                            catalog)
                      :mode mode
@@ -377,6 +382,43 @@ only the offending resources. Runs before the handler."
   (handler-case (%resources tools name (%decode-arguments arguments))
     (error () (list "*"))))
 
+;;; #22: Swank and Slynk hand the debugger of a thread no request runs in to
+;;; their default connection, the newest one. An observer attached to an
+;;; image would take those debuggers from the owner's connection (and strand
+;;; them when it closes), so an :OBSERVE attach moves its own connection to
+;;; the end of the image's connection list: the owner stays the default.
+
+(defparameter +keep-owner-default-form+
+  "(ignore-errors
+ (dolist (name '(\"SWANK\" \"SLYNK\"))
+  (let* ((p (find-package name))
+         (conn-var (and p (find-symbol \"*EMACS-CONNECTION*\" p)))
+         (list-var (and p (find-symbol \"*CONNECTIONS*\" p)))
+         (conn (and conn-var (boundp conn-var) (symbol-value conn-var))))
+    (when (and conn list-var)
+      (let* ((lock-var (find-symbol \"*CONNECTION-LOCK*\" p))
+             (with-lock (find-symbol \"CALL-WITH-LOCK-HELD\" p))
+             (demote (lambda ()
+                       (let ((all (symbol-value list-var)))
+                         (when (and (member conn all) (rest all))
+                           (setf (symbol-value list-var)
+                                 (append (remove conn all) (list conn))))))))
+        (if (and lock-var (boundp lock-var) with-lock (fboundp with-lock))
+            (funcall with-lock (symbol-value lock-var) demote)
+            (funcall demote)))))))"
+  "Image code an :OBSERVE attach runs on its new connection (#22).")
+
+(defun %keep-owner-default (tools)
+  "After an :OBSERVE repl-connect: make the new (default) connection, when it
+is a Lisp image, stop being the image's default for unowned debuggers."
+  (let* ((state (lisp-tools-state tools))
+         (conn (bt2:with-lock-held ((lm::state-lock state))
+                 (let ((name (lm::state-default-connection state)))
+                   (and name (gethash name (lm::state-connections state)))))))
+    (when (and conn (lm::lisp-connection-p conn :state state))
+      (handler-case (repl:repl-eval conn +keep-owner-default-form+ :package "CL-USER")
+        (error (e) (warn "lisp-tools: could not keep the image owner's default connection: ~A" e))))))
+
 (defun call-lisp-tool (tools name arguments)
   "Run tool NAME with ARGUMENTS (a JSON object string or a string-keyed hash
 table) synchronously → its result string. Any call after CLOSE-LISP-TOOLS →
@@ -404,7 +446,9 @@ conditions (wire errors) pass through."
                                                     handler))))
         (handler-case (let ((lm:*state* state)
                             (lm::*server* nil))
-                        (funcall wrapped args))
+                        (prog1 (funcall wrapped args)
+                          (when (and (equal name "repl-connect") (eq (lisp-tools-mode tools) :observe))
+                            (%keep-owner-default tools))))
           ((or lm::lisp-mcp-error src:lisp-source-error) (c)
             (error 'agent:tool-input-error :message (princ-to-string c))))))))
 

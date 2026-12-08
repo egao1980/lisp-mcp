@@ -35,17 +35,31 @@ its default in seconds.")
    (started :initform (get-internal-real-time) :reader job-started)
    (finished :initform nil :accessor job-finished
              :documentation "Internal real time the job ended, or NIL while it runs.")
-   (state :initform :running :accessor job-state :type (member :running :done :failed))
+   (state :initform :running :accessor job-state :type (member :running :done :failed :debugger)
+          :documentation ":DEBUGGER: the job's request waits in the debugger for a restart.")
    (result :initform nil :accessor job-result
            :documentation "Result text (already bounded), or the report of the error that ended the job.")
    (condition :initform nil :accessor job-condition
               :documentation "The error that ended the job, re-signalled to a caller still waiting.")
    (detached :initform nil :accessor job-detached
-             :documentation "True once a call returned this job's id instead of its result.")))
+             :documentation "True once a call returned this job's id instead of its result.")
+   (reported :initform nil :accessor job-reported
+             :documentation "True once FINISH-JOB has sent the log message and run the hook: waiters wake then.")))
 
 (defun job-tool-p (name) (assoc name *job-tools* :test #'string=))
 
 (defun job-running-p (job) (eq (job-state job) :running))
+
+(defun job-end-phrase (state)
+  "How a job that ended in STATE is told: finished, failed, is in the debugger."
+  (ecase state
+    (:done "finished")
+    (:failed "failed")
+    (:debugger "is in the debugger")))
+
+(defparameter +job-debugger-advice+
+  "Its request waits in the debugger until a restart is chosen: call debug-invoke-restart (debug-backtrace, debug-frame-locals and inspect-condition look first)."
+  "The line a job that ended in the debugger is told with.")
 
 (defun job-seconds (job)
   (round (- (or (job-finished job) (get-internal-real-time)) (job-started job))
@@ -102,24 +116,30 @@ restart unwinds to here, and the condition goes to whoever waits for the job
       (setf (job-condition job) condition)
       (values nil condition))))
 
-(defun finish-job (job text condition)
+(defun finish-job (job text condition &optional debugger)
+  "End JOB with result TEXT, or CONDITION. DEBUGGER: its result is a debugger
+state its request waits in (state :DEBUGGER)."
   (let ((state *state*))
     (bt2:with-lock-held ((state-lock state))
       (setf (job-result job) (if condition (format nil "Failed: ~A~%" condition) text)
-            (job-state job) (if condition :failed :done)
+            (job-state job) (cond (condition :failed) (debugger :debugger) (t :done))
             (job-finished job) (get-internal-real-time))
-      (forget-finished-jobs state)
-      (bt2:condition-broadcast (state-job-cv state)))
-    (when (job-detached job)
-      (notify-log (if condition "warning" "notice") "lisp-mcp/jobs"
-                  "Job ~A ~:[finished~;failed~] after ~D s: ~A~%~A"
-                  (job-id job) condition (job-seconds job) (job-summary job)
-                  (job-result-head (job-result job) 3))
-      ;; H4b: the job's worker thread is a thread boundary, so a hook error
-      ;; is reported as a warning instead of reaching the thread's debugger
-      (alexandria:when-let ((hook (state-job-hook state)))
-        (handler-case (funcall hook job)
-          (error (e) (warn "lisp-mcp job hook failed on ~A: ~A" (job-id job) e)))))))
+      (forget-finished-jobs state))
+    (unwind-protect
+         (when (job-detached job)
+           (notify-log (if (or condition debugger) "warning" "notice") "lisp-mcp/jobs"
+                       "Job ~A ~A after ~D s: ~A~%~A~:[~;~%~A~]"
+                       (job-id job) (job-end-phrase (job-state job)) (job-seconds job) (job-summary job)
+                       (job-result-head (job-result job) 3) debugger +job-debugger-advice+)
+           ;; H4b: the job's worker thread is a thread boundary, so a hook error
+           ;; is reported as a warning instead of reaching the thread's debugger
+           (alexandria:when-let ((hook (state-job-hook state)))
+             (handler-case (funcall hook job)
+               (error (e) (warn "lisp-mcp job hook failed on ~A: ~A" (job-id job) e)))))
+      ;; #30: a waiter (job-wait) wakes only once the log message is sent
+      (bt2:with-lock-held ((state-lock state))
+        (setf (job-reported job) t)
+        (bt2:condition-broadcast (state-job-cv state))))))
 
 (defun job-result-head (text n)
   "The first N lines of TEXT, with a note when there are more."
@@ -144,23 +164,25 @@ restart unwinds to here, and the condition goes to whoever waits for the job
          (let ((*state* state) (*server* server) (*verbose* verbose)
                (*max-output-lines* lines) (*max-output-chars* chars)
                ;; progress belongs to the request, which may be over
-               (mcp:*progress-token* nil))
+               (mcp:*progress-token* nil)
+               (*job-debugger* (list nil)))
            (multiple-value-bind (result condition)
                (call-transferring-errors job (lambda () (funcall handler args)))
-             (finish-job job (if (stringp result) (bound-output tool result) result) condition))))
+             (finish-job job (if (stringp result) (bound-output tool result) result) condition
+                         (and (not condition) (car *job-debugger*) t)))))
        :name (format nil "lisp-mcp job ~A ~A" (job-id job) tool))
       job)))
 
 (defun await-job (job seconds)
-  "Wait up to SECONDS for JOB. T when it has finished."
+  "Wait up to SECONDS for JOB. T when it has finished and been reported."
   (let ((state *state*)
         (deadline (+ (get-internal-real-time) (* seconds internal-time-units-per-second))))
     (bt2:with-lock-held ((state-lock state))
-      (loop while (and (job-running-p job) (< (get-internal-real-time) deadline))
+      (loop while (and (not (job-reported job)) (< (get-internal-real-time) deadline))
             do (bt2:condition-wait (state-job-cv state) (state-lock state)
                                    :timeout (max 0.01 (/ (- deadline (get-internal-real-time))
                                                          internal-time-units-per-second))))
-      (not (job-running-p job)))))
+      (job-reported job))))
 
 (defun job-outcome (job)
   "JOB's result text; a job that ended with an error signals it again here."

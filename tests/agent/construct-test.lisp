@@ -33,6 +33,10 @@
     (ok (equal (catalog-names '(:repl :debug)) (lisp-tools-names tools))))
   (with-tools (tools root :tools '("source-read" "repl-eval")) '()
     (ok (equal '("source-read" "repl-eval") (lisp-tools-names tools)) "catalog order, not argument order"))
+  (with-tools (tools root :tools '()) '()
+    (ok (null (lisp-tools-names tools)) "an empty :tools list offers no tool"))
+  (with-tools (tools root :tools :all :groups "code") '()
+    (ok (equal (catalog-names '(:source :edit :output)) (lisp-tools-names tools)) ":all keeps the groups' tools"))
   (with-tools (tools root :package "my-app" :needs-approval nil) '()
     (ok (string-equal "my-app" (lisp-tools-package tools)))
     (ok (null (lisp-tools-needs-approval tools)))))
@@ -43,6 +47,7 @@
          (progn
            (ok (real-failure (failure (make-lisp-tools :root root :groups "bogus"))))
            (ok (real-failure (failure (make-lisp-tools :root root :tools '("no-such-tool")))))
+           (ok (real-failure (failure (make-lisp-tools :root root :tools :some))))
            (ok (real-failure (failure (make-lisp-tools :root root :mode :bogus))))
            (ok (real-failure (failure (make-lisp-tools :root (merge-pathnames "missing/" root))))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

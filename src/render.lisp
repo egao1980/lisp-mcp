@@ -109,7 +109,12 @@ comment blocks are listed where they are, with their comment:L locator."
 (defparameter *terse-frames* 4
   "Backtrace frames a terse debugger report shows.")
 
+(defvar *job-debugger* nil
+  "In a job worker (jobs.lisp): a cons whose car RENDER-DEBUGGER sets to the
+debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhere.")
+
 (defun render-debugger (state)
+  (when *job-debugger* (setf (car *job-debugger*) state))
   (with-text (s)
     (format s "DEBUGGER level ~D~:[~*~; (thread ~A)~]: ~A~@[ [~A]~]~%Restarts:~%"
             (repl:debugger-state-level state) *verbose* (repl:debugger-state-thread state)
