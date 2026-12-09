@@ -1,7 +1,7 @@
 (defsystem "lisp-mcp"
   :version "0.9.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.2.10")
@@ -69,7 +69,7 @@
 (defsystem "lisp-mcp/agent"
   :version "0.9.1"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("lisp-mcp"
                (:version "ai-agent-protocol" "0.12.0")
