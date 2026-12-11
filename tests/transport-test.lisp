@@ -139,5 +139,5 @@
 (deftest exception-ports-reset
   ;; #27: MAIN clears inherited Mach exception ports (SBCL on macOS only)
   (ok (eq #+(and sbcl darwin) t #-(and sbcl darwin) nil
-          (lisp-mcp::reset-inherited-exception-ports)))
+          (process-protocol:reset-inherited-exception-ports)))
   (ok (equal (list (+ 1 2)) '(3)) "the image still runs after the reset"))
