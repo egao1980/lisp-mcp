@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.12.3"
+  :version "0.13.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -49,8 +49,25 @@
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")
                "http-server-backend-hunchentoot"))
 
+(defsystem "lisp-mcp/check"
+  :version "0.13.0"
+  :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
+  :author "Nikolai Matiushev"
+  :license "MIT"
+  ;; the static layer only: no MCP, Swank or HTTP, so a CI step loads little
+  :depends-on ("alexandria"
+               (:version "lisp-source-protocol" "0.4.0")
+               (:version "diff-protocol" "0.4.0")
+               (:version "cl-stack-pathlib" "0.10.3")
+               (:version "json-protocol" "0.2.0")
+               (:version "json-backend-jzon" "0.2.0"))
+  :serial t
+  :pathname "src/check"
+  :components ((:file "package")
+               (:file "check")))
+
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
                ;; #61: the client end, to drive a child server over stdio
                (:version "mcp-protocol" "0.4.0") (:version "mcp-backend-stdio" "0.3.0"))
   :pathname "tests"
@@ -64,13 +81,14 @@
                (:file "repl-tools-test")
                (:file "runtimes-test")
                (:file "jobs-test")
-               (:file "groups-test"))
+               (:file "groups-test")
+               (:file "check-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.12.3"
+  :version "0.13.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"

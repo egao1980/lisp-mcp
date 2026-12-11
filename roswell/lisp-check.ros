@@ -1,0 +1,21 @@
+#!/bin/sh
+#|-*- mode:lisp -*-|#
+#|
+exec ros +Q -- $0 "$@"
+|#
+;;; lisp-check check|format … (lisp-mcp/check, #42). Its own top-level form:
+;;; under +Q ASDF loads here, and the next form names asdf: symbols.
+(let ((*standard-output* *error-output*))
+  (ros:ensure-asdf))
+
+(progn
+  ;; stdout carries the findings (or JSON): load output goes to stderr.
+  (let ((*standard-output* *error-output*))
+    (asdf:load-system "lisp-mcp/check" :verbose nil)))
+
+(defpackage :ros.script.lisp-check
+  (:use :cl))
+(in-package :ros.script.lisp-check)
+
+(defun main (&rest argv)
+  (uiop:symbol-call :lisp-mcp/check :main :args argv))
