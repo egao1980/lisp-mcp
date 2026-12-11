@@ -65,7 +65,7 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 - **output:** `output-read`
 - **jobs:** `job-list`, `job-status`, `job-wait`, `job-cancel`
 
-**Spawned images.** `repl-spawn` (and `--spawn`) starts `ros +Q run --` (no Quicklisp) in the root. When the root is a cl-repo project (an `.asd` at its top) and `cl-repo` is on `PATH`, the image runs under `cl-repo run --`: cl-repo syncs the project, and the image's ASDF registry has the project and the systems cl-repo installed for it, with cl-repo's fasl root, so `repl-load-system` and `repl-run-tests` of the project work. That spawn may take up to 600 s (the sync). An explicit `command` is used as given. Without cl-repo the registry has only the server (swank / slynk) and the child's own configuration (`CL_SOURCE_REGISTRY`). The image starts with SIGTTIN and SIGTTOU ignored (0.7.5, repl-protocol 0.2.10, #37): it runs in a background process group on the server's terminal, where a tty read or a terminal-mode change used to stop it and its launcher (state T) until they were killed. A stopped image (ps state T, from SIGSTOP or anything else) is reported, not waited on: `repl-list` shows it as `STOPPED`, and `job-status` / `job-wait` of its jobs say so at once.
+**Spawned images.** `repl-spawn` (and `--spawn`) starts `ros +Q run --` (no Quicklisp) in the root. When the root is a cl-repo project (an `.asd` at its top) and `cl-repo` is on `PATH`, the image runs under `cl-repo run --`: cl-repo syncs the project, and the image's ASDF registry has the project and the systems cl-repo installed for it, with cl-repo's fasl root, so `repl-load-system` and `repl-run-tests` of the project work. That spawn may take up to 600 s (the sync). An explicit `command` is used as given. `directory` (0.15.0, #71) starts the session in a directory under the root instead: the image's working directory, and the cl-repo project when it has an `.asd` at its top, so a repo inside a workspace gets a live image without the workspace root's sync. It is relative to the root (or absolute inside it), must exist, and may not leave the root (`..`, a symlink out). Without cl-repo the registry has only the server (swank / slynk) and the child's own configuration (`CL_SOURCE_REGISTRY`). The image starts with SIGTTIN and SIGTTOU ignored (0.7.5, repl-protocol 0.2.10, #37): it runs in a background process group on the server's terminal, where a tty read or a terminal-mode change used to stop it and its launcher (state T) until they were killed. A stopped image (ps state T, from SIGSTOP or anything else) is reported, not waited on: `repl-list` shows it as `STOPPED`, and `job-status` / `job-wait` of its jobs say so at once.
 
 **`edit`.** Arguments: `edits` (required, one or more items), `path` (the items' default), `dry_run`, `compile`, `connection`. Each item has an `op` and that op's fields, plus an optional `path` and `expected_hash`:
 
@@ -246,12 +246,17 @@ Run it with `roswell/lisp-check.ros`, or from any image: `(lisp-mcp/check:run '(
             CL_REPOSITORY_CLIENT_DIR="$CL_REPOSITORY_DEST" \
               ros +Q -- "${CL_REPOSITORY_CLIENT_DIR%/}/roswell/cl-repo.ros" "$@"
           }
-          cl_repo install lisp-mcp
+          cl_repo install lisp-mcp:0.15.0   # the version to lint with
+          cl_repo load lisp-mcp/check       # its own dependencies (diff-protocol, json-*)
           cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
             -e '(lisp-mcp/check:main :args (list "check" "src/"))'
           cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
-            -e '(lisp-mcp/check:main :args (list "format" "--diff" "src/"))'
+            -e '(lisp-mcp/check:main :args (list "format" "--check" "--diff" "src/"))'
 ```
+
+- A failure fails the step (#70). The client (cl-repository 0.33.0+) turns the debugger off when stdin is not a terminal, so a load error exits 1. With an older client the debugger read EOF and the step passed: put `-e "(sb-ext:disable-debugger)"` first on each `ros` line.
+- `install` (0.33.0+) also installs `lisp-mcp`'s dependencies; `load lisp-mcp/check` adds the check system's own. Before 0.33.0, `install` fetched `lisp-mcp` alone.
+- `format --check` exits 1 when a file would change; `format --diff` alone only shows it.
 
 lisp-mcp lints itself this way (0.14.1): the `lint` job in `.github/workflows/test.yml` runs `check` and `format --check` with this checkout's `lisp-mcp/check`. Its sources are formatted with lisp-source-protocol 0.4.1, which keys learned `&body` macros by home package, so the edit tool and `format` agree.
 

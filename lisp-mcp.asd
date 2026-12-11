@@ -1,10 +1,10 @@
 (defsystem "lisp-mcp"
-  :version "0.14.2"
+  :version "0.15.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.4.2")
+               (:version "lisp-source-protocol" "0.4.3")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                (:version "repl-protocol" "0.6.0")
                ;; image spawn (project-image-command) and the wire symbols
@@ -54,13 +54,13 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.14.2"
+  :version "0.15.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; the static layer only: no MCP, Swank or HTTP, so a CI step loads little
   :depends-on ("alexandria"
-               (:version "lisp-source-protocol" "0.4.2")
+               (:version "lisp-source-protocol" "0.4.3")
                (:version "diff-protocol" "0.4.0")
                (:version "cl-stack-pathlib" "0.10.3")
                (:version "json-protocol" "0.2.0")
@@ -94,7 +94,7 @@
                       (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.14.2"
+  :version "0.15.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"

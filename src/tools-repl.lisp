@@ -146,12 +146,28 @@ otherwise enter the debugger with MISSING-COMPONENT. COMMAND is used as given."
         (repl:repl-spawn backend :command (or command repl:*default-image-command*) :directory root)
         (repl:repl-spawn backend :command default :directory root :timeout *project-spawn-timeout*))))
 
+(defun spawn-directory (directory)
+  "The directory repl-spawn starts in: the root, or DIRECTORY (relative to
+the root, or absolute inside it; #71). It must exist and stay under the root,
+symlinks resolved (RESOLVE-PROJECT-PATH)."
+  (if (or (null directory) (member directory '("" "." "./") :test #'string=))
+      (state-root *state*)
+      (let* ((name (if (find (char directory (1- (length directory))) "/\\")
+                       directory
+                       (concatenate 'string directory "/")))
+             (path (resolve-project-path name :must-exist nil)))
+        (or (uiop:directory-exists-p path)
+            (error 'bad-argument
+                   :message (format nil "No such directory under the root: ~A" directory))))))
+
 (defun spawn-session (args)
   "REPL:REPL-SPAWN the session the repl-spawn arguments ARGS ask for, in the
-root: a Lisp image (SPAWN-IMAGE-FOR-ROOT), or another runtime's interpreter
-(`command`: program and leading arguments; for a shell `program`)."
+root or its `directory` (SPAWN-DIRECTORY): a Lisp image (SPAWN-IMAGE-FOR-ROOT;
+in a cl-repo project directory under `cl-repo run` there), or another
+runtime's interpreter (`command`: program and leading arguments; for a shell
+`program`)."
   (let* ((name (arg-string args "backend" "swank"))
-         (root (state-root *state*))
+         (root (spawn-directory (arg-string args "directory")))
          (command (let ((c (arg-string args "command")))
                     (and c (uiop:split-string c :separator " "))))
          (program (arg-string args "program")))
@@ -170,7 +186,8 @@ root: a Lisp image (SPAWN-IMAGE-FOR-ROOT), or another runtime's interpreter
     (input-schema '("backend" "string" "Default swank" :enum ("swank" "slynk" "python" "node" "shell" "powershell"))
                   '("name" "string" nil)
                   '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --); python, node, powershell: the interpreter")
-                  '("program" "string" "shell: bash (default), zsh, sh, a path"))
+                  '("program" "string" "shell: bash (default), zsh, sh, a path")
+                  '("directory" "string" "Subdirectory of the root to start in"))
   (let* ((c (spawn-session args))
          (name (or (arg-string args "name") (fresh-connection-name (arg-string args "backend" "swank")))))
     (add-connection name c)

@@ -235,6 +235,34 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
     (ok (not (search "/usr" (rcall "shell" "repl-eval" "code" "pwd")))
         "the directory is for that call only")))
 
+(deftest repl-spawn-directory-stays-under-the-root
+  "#71: repl-spawn's directory is relative to the root, must exist and must
+not leave the root; the session starts there."
+  (with-project (root)
+    (ensure-directories-exist (merge-pathnames "sub/inner/" root))
+    (multiple-value-bind (text error) (call "repl-spawn" "backend" "shell" "directory" "../")
+      (ok error "../ is refused")
+      (ok (search "outside" text) text))
+    (multiple-value-bind (text error) (call "repl-spawn" "backend" "shell" "directory" "/")
+      (ok error "an absolute path outside the root is refused")
+      (ok (search "outside" text) text))
+    (multiple-value-bind (text error) (call "repl-spawn" "backend" "shell" "directory" "nope")
+      (ok error "a missing directory is refused")
+      (ok (search "No such directory" text) text))
+    (let ((missing (or (runtime-missing "repl-backend-shell" "bash" "sh")
+                       #+windows "paths differ under Git bash")))
+      (if missing
+          (skip (format nil "shell: ~A" missing))
+          (progn
+            (multiple-value-bind (text error)
+                (rcall "shell" "repl-spawn" "backend" "shell" "directory" "sub/inner")
+              (ok (not error) text))
+            (unwind-protect
+                 (ok (search (string-right-trim "/" (namestring (truename (merge-pathnames "sub/inner/" root))))
+                             (rcall "shell" "repl-eval" "code" "pwd -P"))
+                     "the session starts in sub/inner")
+              (rcall "shell" "repl-disconnect")))))))
+
 (deftest zsh-session
   (if (nth-value 1 (repl-protocol:find-program "zsh"))
       (shell-session-checks "zsh" "program" "zsh")

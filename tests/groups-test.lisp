@@ -110,7 +110,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     ;; 0.8.0: +0.8 KB for the other runtimes (repl-trace, backend / program /
     ;; token / url, `context` next to `package`)
     ;; 0.10.0: 18707 → 16516 with one edit tool
-    (ok (<= bytes 16600) (format nil "catalog ~D bytes" bytes))
+    ;; 0.15.0: +40 for repl-spawn's directory (#71)
+    (ok (<= bytes 16650) (format nil "catalog ~D bytes" bytes))
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
     ;; 0.8.0: +150 for the runtimes and `context`
     ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
