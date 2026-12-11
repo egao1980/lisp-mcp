@@ -246,7 +246,7 @@ Run it with `roswell/lisp-check.ros`, or from any image: `(lisp-mcp/check:run '(
             CL_REPOSITORY_CLIENT_DIR="$CL_REPOSITORY_DEST" \
               ros +Q -- "${CL_REPOSITORY_CLIENT_DIR%/}/roswell/cl-repo.ros" "$@"
           }
-          cl_repo install lisp-mcp:0.15.0   # the version to lint with
+          cl_repo install lisp-mcp:0.15.1   # the version to lint with
           cl_repo load lisp-mcp/check       # its own dependencies (diff-protocol, json-*)
           cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
             -e '(lisp-mcp/check:main :args (list "check" "src/"))'
