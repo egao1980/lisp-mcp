@@ -241,12 +241,46 @@ the file and \"<language>:eval\" (the file is that language's code)."
              ((or lm::lisp-mcp-error src:lisp-source-error) ()
                (list (concatenate 'string "path:" path) "lisp:*")))))))
 
-(defun %edit-compile-resources (tools name args)
-  "edit-* with compile=true: the scan of `code` in the package in effect where
-it lands (SRC:PACKAGE-AT the located form: its start, or its end for
-edit-insert after it, the default), as the edit compiles it and as repl-compile scans
-(#17). No locatable form → %CODE-RESOURCES (the call's package or the
-source's)."
+(defun %edit-items (args)
+  "The edit call's items (0.10.0: one edit tool, a list of ops), each a copy
+with the call's path as its default path. Not a list of objects → NIL."
+  (let ((edits (lm::arg args "edits"))
+        (path (lm::arg-string args "path")))
+    (when (and (or (vectorp edits) (listp edits)) (not (stringp edits)))
+      (loop for item in (coerce edits 'list)
+            when (hash-table-p item)
+              collect (let ((copy (make-hash-table :test #'equal)))
+                        (maphash (lambda (k v) (setf (gethash (string k) copy) v)) item)
+                        (when (and path (%blank-p (lm::arg-string copy "path"))
+                                   (not (string-equal (lm::arg-string copy "op" "") "rename-symbol")))
+                          (setf (gethash "path" copy) path))
+                        copy)))))
+
+(defun %edit-resources (tools args)
+  "Resources of an edit call: each item's path and target_path (\"*\" for an
+item with none, e.g. a project-wide rename-symbol), and with compile=true each
+item's code scan."
+  (let ((items (%edit-items args))
+        (out '()))
+    (flet ((add (r) (pushnew r out :test #'string=)))
+      (when (null items) (add "*"))
+      (dolist (item items)
+        (let ((paths (remove nil (mapcar (lambda (key)
+                                           (let ((p (lm::arg-string item key)))
+                                             (and (not (%blank-p p)) (%path-resource tools p))))
+                                         '("path" "target_path")))))
+          (mapc #'add (or paths (list "*")))))
+      (when (lm::arg-bool args "compile")
+        (dolist (item items)
+          (mapc #'add (%edit-compile-resources tools item)))))
+    (nreverse out)))
+
+(defun %edit-compile-resources (tools args)
+  "One edit item with compile=true (ARGS: its fields, path defaulted): the scan
+of `code` in the package in effect where it lands (SRC:PACKAGE-AT the located
+form: its start, or its end for op insert after it, the default), as the edit
+compiles it and as repl-compile scans (#17). No locatable form →
+%CODE-RESOURCES (the call's package or the source's)."
   (let ((code (lm::arg-string args "code"))
         (path (lm::arg-string args "path"))
         (locator (lm::arg-string args "locator")))
@@ -256,7 +290,7 @@ source's)."
                 (let* ((lm:*state* (lisp-tools-state tools))
                        (parsed (lm::read-project-file path))
                        (node (lm::locate-in parsed locator))
-                       (after (and (string= name "edit-insert")
+                       (after (and (string-equal (lm::arg-string args "op" "") "insert")
                                    (not (string-equal (lm::arg-string args "where" "after")
                                                       "before"))))
                        (offset (if after (src:node-end node) (src:node-start node))))
@@ -304,10 +338,7 @@ session that is not a Lisp image: code is \"<language>:eval\", a load is
                  (if result (list (format nil "inspect:~D" result)) (list "*")))
                (%code-resources tools args)))
           ((string= name "repl-compile") (%compile-resources tools args))
-          ((%prefix-p "edit-" name)
-           (let ((paths (remove nil (list (path-of "path") (path-of "target_path")))))
-             (append (or paths (list "*"))
-                     (and (lm::arg-bool args "compile") (%edit-compile-resources tools name args)))))
+          ((string= name "edit") (%edit-resources tools args))
           ((%prefix-p "source-" name)
            (let ((p (path-of "path"))) (if p (list p) (list "*"))))
           ((member name '("repl-load-system" "repl-run-tests") :test #'string=)
@@ -537,8 +568,12 @@ its server offers them for the source's groups), in catalog order."
              (if (and args (string= name "inspect") (%blank-p (lm::arg-string args "code")))
                  nil
                  (unsafe-code-p)))
-            ((and (%prefix-p "edit-" name) args (lm::arg-bool args "compile"))
-             (not (observe-safe-resources-p (%edit-compile-resources source name args) allow)))
+            ((and (string= name "edit") args (lm::arg-bool args "compile"))
+             (let ((items (%edit-items args)))
+               (or (null items)
+                   (notevery (lambda (item)
+                               (observe-safe-resources-p (%edit-compile-resources source item) allow))
+                             items))))
             ((member name +approval-tools+ :test #'string=) t)
             (t nil)))))
 

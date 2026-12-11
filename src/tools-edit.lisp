@@ -1,7 +1,9 @@
 (in-package #:lisp-mcp)
 
-;;; Structural edit tools. Every write re-reads the result and is refused if
-;;; it would add a reader error or paren imbalance.
+;;; The edit tool: a list of structural operations, run in order on the text
+;;; the earlier ones left. Every step re-reads its result and is refused if it
+;;; would add a reader error or paren imbalance; nothing is written unless all
+;;; of them succeed.
 
 (defparameter +expected-hash+ '("expected_hash" "string" nil))
 (defparameter +dry-run+ '("dry_run" "boolean" nil))
@@ -75,97 +77,32 @@ other form is a BAD-ARGUMENT that says which forms are taken."
                     :message (format nil "expected_hash ~S is not a file hash. Pass the 16-hex-digit hash from source-read, or the whole-file sha256:<64 hex> digest from read; re-read ~A for either.~%"
                                      given name))))))
 
-(defun changed-top-level-forms (plan result)
-  "Top-level forms of RESULT's new text that the edits of PLAN wrote into."
-  (let ((delta 0) (spans '()))
-    (dolist (e (sort (copy-list (src:edit-plan-edits plan)) #'< :key #'src:text-edit-start))
-      (let ((start (+ (src:text-edit-start e) delta))
-            (size (length (src:text-edit-replacement e))))
-        (push (cons start (+ start size)) spans)
-        (incf delta (- size (- (src:text-edit-end e) (src:text-edit-start e))))))
-    (remove-if-not (lambda (form)
-                     (some (lambda (span) (and (< (car span) (src:node-end form))
-                                               (> (cdr span) (src:node-start form))))
-                           spans))
-                   (src:parsed-source-forms (src:edit-result-parsed result)))))
-
-(defun compile-changed (plan result args)
-  "Compiler notes for the forms PLAN changed, compiled in the image; a note
-when there is no image, or it is not a Lisp one. Stops at a debugger entry."
-  (let ((forms (changed-top-level-forms plan result))
-        (parsed (src:edit-result-parsed result)))
-    (if (null forms)
-        ""
-        (handler-case
-            (let ((c (find-connection (arg-string args "connection"))))
-              (if (not (lisp-connection-p c))
-                  (format nil "compile skipped: ~A is a ~(~A~) session, not a Lisp image~%"
-                          (registered-name c) (connection-language c))
-                  (with-text (s)
-                    (dolist (form forms)
-                      (let ((compiled (repl:repl-compile-string c (src:node-text form)
-                                                                :package (src:package-at parsed (src:node-start form))
-                                                                :filename (namestring (src:parsed-source-path parsed))
-                                                                :position (src:node-start form))))
-                        (write-string (render-compile compiled :label (format nil "compiled ~A" (path-string form))) s)
-                        (when (typep compiled 'repl:debugger-state) (return)))))))
-          ((or no-connection unknown-connection) (e)
-            (format nil "compile skipped: ~A~%" e))))))
-
-(defun commit (plan args name &key (hash-arg "expected_hash") node)
-  "Write PLAN (or show it, with dry_run) and render the result. A stale hash
-becomes a BAD-ARGUMENT with a retry hint; compile=true appends compiler notes."
-  (let* ((parsed (src:edit-plan-parsed plan))
-         (given (arg-string args hash-arg))
-         (expected (expected-source-hash given parsed name node args))
-         (result (handler-bind ((src:stale-source
-                                  (lambda (c)
-                                    (error 'bad-argument
-                                           :message (stale-hint parsed name node args
-                                                                :actual (src:stale-source-actual c)
-                                                                ;; what the caller passed, not its translation
-                                                                :expected (if (equal expected (src:stale-source-expected c))
-                                                                              given
-                                                                              (src:stale-source-expected c)))))))
-                   (src:commit-plan plan :dry-run (arg-bool args "dry_run")
-                                         :expected-hash expected))))
-    ;; the write may land in the same second with the same length
-    (forget-source (src:parsed-source-path parsed))
-    (with-text (s)
-      (write-string (render-edit-result result name) s)
-      (when (and (src:edit-result-written-p result) (arg-bool args "compile"))
-        (write-string (compile-changed plan result args) s)))))
+(defun compile-forms (forms parsed args)
+  "Compiler notes for FORMS (top-level nodes of PARSED), compiled in the
+image; a note when there is no image, or it is not a Lisp one. Stops at a
+debugger entry."
+  (if (null forms)
+      ""
+      (handler-case
+          (let ((c (find-connection (arg-string args "connection"))))
+            (if (not (lisp-connection-p c))
+                (format nil "compile skipped: ~A is a ~(~A~) session, not a Lisp image~%"
+                        (registered-name c) (connection-language c))
+                (with-text (s)
+                  (dolist (form forms)
+                    (let ((compiled (repl:repl-compile-string c (src:node-text form)
+                                                              :package (src:package-at parsed (src:node-start form))
+                                                              :filename (namestring (src:parsed-source-path parsed))
+                                                              :position (src:node-start form))))
+                      (write-string (render-compile compiled :label (format nil "compiled ~A" (path-string form))) s)
+                      (when (typep compiled 'repl:debugger-state) (return)))))))
+        ((or no-connection unknown-connection) (e)
+          (format nil "compile skipped: ~A~%" e)))))
 
 (defun indented-for-project (function)
   "Call FUNCTION with indentation prepared from the image and project macros."
   (prepare-indentation (project-sources :progress-message "Reading"))
   (funcall function))
-
-(defmacro define-node-edit (tool-name description (parsed node args) extra-schema &body plan-form)
-  `(define-tool ,tool-name (,args :description ,description :kind :write)
-       (input-schema +path+ +locator+ ,@extra-schema +expected-hash+ +dry-run+ +compile+ +edit-connection+)
-     (multiple-value-bind (,parsed name) (read-project-file (require-arg ,args "path"))
-       (let ((,node (locate-in ,parsed (require-arg ,args "locator"))))
-         (commit (indented-for-project (lambda () ,@plan-form)) ,args name :node ,node)))))
-
-(define-node-edit "edit-replace" "Replace one form with new code (one balanced form; re-indented)."
-    (parsed node args) ('("code" "string" "Replacement form" :required t))
-  (src:replace-node parsed node (require-arg args "code")))
-
-(define-node-edit "edit-insert" "Insert forms before or after a form, as siblings."
-    (parsed node args) ('("code" "string" "Forms to insert" :required t)
-                        '("where" "string" "Default after" :enum ("before" "after")))
-  (if (string-equal (arg-string args "where" "after") "before")
-      (src:insert-before parsed node (require-arg args "code"))
-      (src:insert-after parsed node (require-arg args "code"))))
-
-(define-node-edit "edit-delete" "Delete a form and the whitespace that separated it." (parsed node args) ()
-  (src:delete-node parsed node))
-
-;;; edit-structure: the rarer structural edits behind one tool and an op.
-
-(defparameter *structure-ops*
-  '("wrap" "splice" "raise" "slurp" "barf" "transpose" "move" "repair"))
 
 (defun backward-p (args)
   (string-equal (arg-string args "direction" "forward") "backward"))
@@ -180,104 +117,335 @@ becomes a BAD-ARGUMENT with a retry hint; compile=true appends compiler notes."
     ("barf" (if (backward-p args) (src:barf-backward parsed node) (src:barf-forward parsed node)))
     ("transpose" (src:transpose-nodes parsed node))))
 
-(defun move-form (parsed name args)
-  "op move: NODE next to target_locator, in this file or target_path. Both
-files are verified before either is written."
-  (multiple-value-bind (target-parsed target-name)
-      (let ((tp (arg-string args "target_path")))
-        (if (and tp (not (equal (namestring (resolve-project-path tp))
-                                (namestring (src:parsed-source-path parsed)))))
-            (read-project-file tp)
-            (values parsed name)))
-    (let* ((node (locate-in parsed (require-arg args "locator")))
-           (target (locate-in target-parsed (require-arg args "target_locator")))
-           (plans (indented-for-project
-                   (lambda ()
-                     (src:move-node parsed node target-parsed target
-                                    :where (if (string-equal (arg-string args "where" "after") "before")
-                                               :before :after))))))
-      ;; verify everything before writing anything
-      (mapc #'src:verify-plan plans)
-      (with-text (s)
-        (write-string (commit (first plans) args name) s)
-        (when (second plans)
-          (write-string (commit (second plans) args target-name :hash-arg "target_expected_hash") s))))))
+;;; A batch keeps each file's text as the items so far left it.
 
-(defun repair-file (parsed name args)
-  "op repair: apply source-check's fix for imbalance index; kept only if the
-problem count drops."
-  (let ((imbalance (nth (arg-int args "index" 0) (src:parsed-source-imbalances parsed))))
-    (unless imbalance
-      (error 'bad-argument :message (format nil "~A has no imbalance ~D" name (arg-int args "index" 0))))
-    (commit (src:repair-parens parsed :imbalance imbalance) args name)))
+(defparameter *edit-ops*
+  '("replace" "insert" "delete" "wrap" "splice" "raise" "slurp" "barf" "transpose"
+    "move" "repair" "rename-symbol" "add-export" "new-file"))
 
-(define-tool "edit-structure"
-    (args :description "Structural edit by op: wrap, splice, raise, slurp, barf, transpose, move, repair."
-          :kind :write)
-    (input-schema '("op" "string" nil :required t :enum ("wrap" "splice" "raise" "slurp" "barf" "transpose" "move" "repair"))
-                  +path+ '("locator" "string" "Not for repair")
-                  '("head" "string" "wrap: operator and first args")
-                  '("direction" "string" "slurp/barf: default forward" :enum ("forward" "backward"))
-                  '("target_locator" "string" "move: next to this form")
-                  '("target_path" "string" "move: its file (default path)")
-                  '("where" "string" "move: default after" :enum ("after" "before"))
-                  '("target_expected_hash" "string" "move: target file hash")
-                  '("index" "integer" "repair: imbalance (default 0)")
-                  +expected-hash+ +dry-run+ +compile+ +edit-connection+)
-  (let ((op (require-arg args "op")))
-    (unless (member op *structure-ops* :test #'string-equal)
-      (error 'bad-argument :message (format nil "Unknown op ~S; one of ~{~A~^, ~}" op *structure-ops*)))
-    (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
-      (alexandria:switch (op :test #'string-equal)
-        ("move" (move-form parsed name args))
-        ("repair" (repair-file parsed name args))
-        (t (let ((node (locate-in parsed (require-arg args "locator"))))
-             (commit (indented-for-project (lambda () (node-plan op parsed node args))) args name :node node)))))))
+(defclass batch-file ()
+  ((name :initarg :name :reader batch-file-name)
+   (path :initarg :path :reader batch-file-path)
+   (original :initarg :original :reader batch-file-original
+             :documentation "The parsed file before the call; NIL for one the call creates.")
+   (current :initarg :current :accessor batch-file-current
+            :documentation "The parsed text the items so far left.")
+   (plans :initform '() :accessor batch-file-plans
+          :documentation "Applied plans, newest first.")
+   (touched :initform (make-hash-table :test #'equal) :reader batch-file-touched
+            :documentation "Texts of the top-level forms the items wrote into.")))
 
-(define-tool "edit-rename-symbol"
-    (args :description "Rename a symbol where it resolves, defpackage designators included."
-          :kind :write)
-    (input-schema +symbol+ +package+ '("new_name" "string" nil :required t)
-                  '("path" "string" "Only this file") +dry-run+)
-  (multiple-value-bind (package name) (symbol-args args)
-    (let* ((all (project-sources))
-           (scope (let ((p (arg-string args "path")))
-                    (if p
-                        (let ((file (namestring (resolve-project-path p))))
-                          (remove file all :key #'src:parsed-source-path :test-not #'string=))
-                        all)))
-           (model (project-model all))
-           (plans (src:rename-symbol model package name (require-arg args "new_name") :sources scope)))
-      (if (null plans)
-          (format nil "No references to ~A::~A~%" package name)
-          ;; verify everything before writing anything
-          (progn
-            (mapc #'src:verify-plan plans)
-            (with-text (s)
-              (dolist (plan plans)
-                (write-string (commit plan args (relative-name (src:parsed-source-path (src:edit-plan-parsed plan)))) s))))))))
+(defstruct (edit-batch (:conc-name batch-))
+  (files (make-hash-table :test #'equal))
+  (order '()))
 
-(define-tool "edit-add-export"
-    (args :description "Add a symbol to a defpackage :export list." :kind :write)
-    (input-schema +path+ '("package" "string" nil :required t) '("symbol" "string" nil :required t)
-                  +expected-hash+ +dry-run+)
-  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
-    (commit (src:add-export parsed (require-arg args "package") (require-arg args "symbol")) args name)))
+(defun batch-add (batch key file)
+  (push key (batch-order batch))
+  (setf (gethash key (batch-files batch)) file))
 
-(define-tool "edit-new-file"
-    (args :description "Create a .lisp file; the code must read cleanly. Never overwrites." :kind :write)
-    (input-schema +path+ '("code" "string" nil :required t))
-  (let* ((file (resolve-project-path (require-arg args "path") :must-exist nil))
-         (code (require-arg args "code")))
-    (when (probe-file file)
+(defun batch-key (path)
+  (namestring (resolve-project-path path :must-exist nil)))
+
+(defun batch-entry (batch path)
+  "BATCH's state of project file PATH, read on first use."
+  (let ((key (batch-key path)))
+    (or (gethash key (batch-files batch))
+        (multiple-value-bind (parsed name) (read-project-file path)
+          (batch-add batch key (make-instance 'batch-file :name name :path (src:parsed-source-path parsed)
+                                                          :original parsed :current parsed))))))
+
+(defun batch-entry-of (batch parsed)
+  "BATCH's state of the file PARSED (a plan's source) was read from."
+  (let* ((path (src:parsed-source-path parsed))
+         (key (namestring path)))
+    (or (gethash key (batch-files batch))
+        (batch-add batch key (make-instance 'batch-file :name (relative-name path) :path path
+                                                        :original parsed :current parsed)))))
+
+(defun touched-forms (plan new)
+  "Top-level forms of NEW (PLAN's verified result) that PLAN's edits wrote into."
+  (let ((delta 0) (spans '()))
+    (dolist (e (sort (copy-list (src:edit-plan-edits plan)) #'< :key #'src:text-edit-start))
+      (let ((start (+ (src:text-edit-start e) delta))
+            (size (length (src:text-edit-replacement e))))
+        (push (cons start (+ start size)) spans)
+        (incf delta (- size (- (src:text-edit-end e) (src:text-edit-start e))))))
+    (remove-if-not (lambda (form)
+                     (some (lambda (span) (and (< (car span) (src:node-end form))
+                                               (> (cdr span) (src:node-start form))))
+                           spans))
+                   (src:parsed-source-forms new))))
+
+(defun batch-apply (batch plan)
+  "Verify PLAN on its file's current text and make the result current."
+  (let ((file (batch-entry-of batch (src:edit-plan-parsed plan))))
+    (unless (eq (src:edit-plan-parsed plan) (batch-file-current file))
+      (error "~A: a plan made on an older text of the file" (batch-file-name file)))
+    (let ((new (src:verify-plan plan)))
+      (dolist (form (touched-forms plan new))
+        (setf (gethash (src:node-text form) (batch-file-touched file)) t))
+      (setf (batch-file-current file) new))
+    (push plan (batch-file-plans file))
+    file))
+
+(defun check-batch-hash (file given args &optional locator)
+  "Signal a stale-hash BAD-ARGUMENT unless GIVEN (an expected_hash, or NIL)
+matches FILE as it was before the call. LOCATOR's form in that text, if any,
+goes in the hint."
+  (let ((original (batch-file-original file))
+        (name (batch-file-name file)))
+    (when (and given (plusp (length (string-trim " " given))))
+      (unless original
+        (error 'bad-argument :message (format nil "~A is created by this call: it has no expected_hash" name)))
+      (let* ((node (and locator
+                        ;; an earlier item may have made the form: no hint then
+                        (handler-case (locate-in original locator)
+                          ((or lisp-mcp-error src:lisp-source-error) () nil))))
+             (expected (expected-source-hash given original name node args)))
+        (when (and expected (string/= expected (src:parsed-source-hash original)))
+          (error 'bad-argument
+                 :message (stale-hint original name node args
+                                      :actual (src:parsed-source-hash original) :expected given)))))))
+
+(defun item-path (item args)
+  (or (arg-string item "path") (arg-string args "path")
+      (error 'bad-argument :message "Missing path: give it on the item or the call")))
+
+(defun before-p (item)
+  (string-equal (arg-string item "where" "after") "before"))
+
+(defun node-op-plan (op parsed node item)
+  "Edit plan of the one-form OP on NODE of PARSED."
+  (alexandria:switch (op :test #'string=)
+    ("replace" (src:replace-node parsed node (require-arg item "code")))
+    ("insert" (if (before-p item)
+                  (src:insert-before parsed node (require-arg item "code"))
+                  (src:insert-after parsed node (require-arg item "code"))))
+    ("delete" (src:delete-node parsed node))
+    (t (node-plan op parsed node item))))
+
+(defun batch-move (batch file item)
+  "op move: the form next to target_locator, in FILE or target_path."
+  (let* ((target-path (arg-string item "target_path"))
+         (target-file (if target-path (batch-entry batch target-path) file)))
+    (unless (eq target-file file)
+      (check-batch-hash target-file (arg-string item "target_expected_hash") item))
+    (let* ((parsed (batch-file-current file))
+           (target-parsed (batch-file-current target-file))
+           (node (locate-in parsed (require-arg item "locator")))
+           (target (locate-in target-parsed (require-arg item "target_locator"))))
+      (dolist (plan (src:move-node parsed node target-parsed target :where (if (before-p item) :before :after)))
+        (batch-apply batch plan))
+      (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
+              (arg-string item "target_locator") (batch-file-name target-file)))))
+
+(defun batch-sources (batch)
+  "The project's parsed sources with BATCH's current texts in their place, and
+the files it creates. Second value: true when BATCH has changed none."
+  (let* ((all (project-sources))
+         (sources (mapcar (lambda (ps)
+                            (let ((file (gethash (namestring (src:parsed-source-path ps)) (batch-files batch))))
+                              (if file (batch-file-current file) ps)))
+                          all))
+         (created (loop for key in (reverse (batch-order batch))
+                        for file = (gethash key (batch-files batch))
+                        unless (batch-file-original file) collect (batch-file-current file))))
+    (values (append sources created)
+            (and (null created) (every #'eq all sources)))))
+
+(defun batch-rename (batch item)
+  "op rename-symbol: everywhere it resolves, or in the item's own path only."
+  (multiple-value-bind (package name) (symbol-args item)
+    (multiple-value-bind (sources unchanged) (batch-sources batch)
+      (let* ((path (arg-string item "path"))
+             (scope (if path
+                        (remove (batch-key path) sources
+                                :key (lambda (ps) (namestring (src:parsed-source-path ps))) :test-not #'string=)
+                        sources))
+             (model (if unchanged (project-model sources) (src:build-package-model sources)))
+             (new-name (require-arg item "new_name"))
+             (plans (src:rename-symbol model package name new-name :sources scope)))
+        (dolist (plan plans) (batch-apply batch plan))
+        (format nil "rename-symbol ~A::~A → ~A: ~:[no references~;~:*~D file~:P~]"
+                package name new-name (and plans (length plans)))))))
+
+(defun batch-new-file (batch item args)
+  "op new-file: a file the later items can edit; the code must read cleanly."
+  (let* ((file (resolve-project-path (item-path item args) :must-exist nil))
+         (key (namestring file))
+         (code (require-arg item "code")))
+    (when (or (gethash key (batch-files batch)) (probe-file file))
       (error 'bad-argument :message (format nil "~A exists; edit it instead" (relative-name file))))
     (src:read-edit-input code :min 0)
-    (ensure-directories-exist file)
-    (with-open-file (out file :direction :output :if-exists nil :external-format :utf-8)
-      (unless out
-        (error 'bad-argument :message (format nil "~A exists; edit it instead" (relative-name file))))
-      (write-string code out)
-      (when (and (plusp (length code)) (char/= (char code (1- (length code))) #\Newline))
-        (terpri out)))
-    (forget-source file)
-    (format nil "Created ~A~%" (relative-name file))))
+    (let ((text (if (or (zerop (length code)) (char= (char code (1- (length code))) #\Newline))
+                    code
+                    (format nil "~A~%" code))))
+      (batch-add batch key (make-instance 'batch-file :name (relative-name file) :path file :original nil
+                                                      :current (src:read-source text :path file)))
+      (format nil "new-file ~A" (relative-name file)))))
+
+(defun run-item (batch op item args)
+  "Plan ITEM (operation OP) on BATCH's current texts and apply it. → its line."
+  (alexandria:switch (op :test #'string=)
+    ("new-file" (batch-new-file batch item args))
+    ("rename-symbol" (batch-rename batch item))
+    (t
+     (let ((file (batch-entry batch (item-path item args)))
+           (locator (arg-string item "locator")))
+       (check-batch-hash file (arg-string item "expected_hash") item locator)
+       (let ((parsed (batch-file-current file)))
+         (alexandria:switch (op :test #'string=)
+           ("move" (batch-move batch file item))
+           ("repair"
+            (let* ((index (arg-int item "index" 0))
+                   (imbalance (nth index (src:parsed-source-imbalances parsed))))
+              (unless imbalance
+                (error 'bad-argument :message (format nil "~A has no imbalance ~D" (batch-file-name file) index)))
+              (batch-apply batch (src:repair-parens parsed :imbalance imbalance))
+              (format nil "repair ~A imbalance ~D" (batch-file-name file) index)))
+           ("add-export"
+            (batch-apply batch (src:add-export parsed (require-arg item "package") (require-arg item "symbol")))
+            (format nil "add-export ~A ~A" (arg-string item "symbol") (batch-file-name file)))
+           (t
+            (batch-apply batch (node-op-plan op parsed (locate-in parsed (require-arg item "locator")) item))
+            (format nil "~A ~S ~A" op locator (batch-file-name file)))))))))
+
+(defun edit-items (args)
+  "The edits argument as a list of JSON objects, or a BAD-ARGUMENT."
+  (let* ((edits (arg args "edits"))
+         (items (cond ((hash-table-p edits) (list edits))
+                      ((stringp edits) nil)
+                      ((vectorp edits) (coerce edits 'list))
+                      ((listp edits) edits))))
+    (unless (and items (every #'hash-table-p items))
+      (error 'bad-argument :message "edits: give a list of {\"op\": …} objects, one per operation"))
+    items))
+
+(defun item-op (item)
+  (let ((op (substitute #\- #\_ (require-arg item "op"))))
+    (or (find op *edit-ops* :test #'string-equal)
+        (error 'bad-argument :message (format nil "Unknown op ~S; one of ~{~A~^, ~}" op *edit-ops*)))))
+
+(defun item-failed (index op item condition)
+  (error 'bad-argument
+         :message (format nil "edits[~D]~@[ ~A~]~@[ ~S~]: ~A~&Nothing was written.~%"
+                          index op (arg-string item "locator") condition)))
+
+(defun changed-forms (file)
+  "Top-level forms of FILE's new text that an item wrote into, or that its old
+text lacks."
+  (let ((old (make-hash-table :test #'equal)))
+    (when (batch-file-original file)
+      (dolist (form (src:parsed-source-forms (batch-file-original file)))
+        (setf (gethash (src:node-text form) old) t)))
+    (remove-if-not (lambda (form)
+                     (let ((text (src:node-text form)))
+                       (or (not (gethash text old)) (gethash text (batch-file-touched file)))))
+                   (src:parsed-source-forms (batch-file-current file)))))
+
+(defun write-batch-file (file dry-run)
+  "Write FILE's new text atomically, or with DRY-RUN show it. → its result line
+(and the diff when dry or verbose)."
+  (let* ((original (batch-file-original file))
+         (current (batch-file-current file))
+         (name (batch-file-name file))
+         (diff
+           (if original
+               (src:edit-result-diff
+                (src:commit-plan (src:squash-plans (reverse (batch-file-plans file)))
+                                 :dry-run dry-run :expected-hash (src:parsed-source-hash original)))
+               (let ((text (src:source-string (src:parsed-source-text current))))
+                 (unless dry-run
+                   (ensure-directories-exist (batch-file-path file))
+                   (handler-case (fs:write-text (batch-file-path file) text :atomic t :expected-hash :absent)
+                     (fs:content-hash-mismatch ()
+                       (error 'bad-argument :message (format nil "~A exists; edit it instead" name)))))
+                 (src:unified-diff "" text :path name)))))
+    (unless dry-run
+      (forget-source (batch-file-path file)))
+    (with-text (s)
+      (format s "~:[Wrote~;Dry run, nothing written to~] ~A~:[~; (new)~]; new file hash ~A"
+              dry-run name (null original) (src:parsed-source-hash current))
+      (if (or *verbose* dry-run)
+          (format s "~%~A" diff)
+          (multiple-value-bind (added removed) (diff-line-counts diff)
+            (format s " (+~D -~D lines)~%" added removed))))))
+
+(defun write-batch (batch args)
+  "Write (with dry_run: show) every file BATCH changed. All of them are checked
+against the disk first, so a stale file stops the call before any write; each
+write is atomic, but a failure between two files' writes leaves the first."
+  (let ((files (loop for key in (reverse (batch-order batch))
+                     for file = (gethash key (batch-files batch))
+                     when (or (null (batch-file-original file)) (batch-file-plans file)) collect file))
+        (dry-run (arg-bool args "dry_run"))
+        (written '()))
+    (unless dry-run
+      (dolist (file files)
+        (let ((original (batch-file-original file))
+              (path (batch-file-path file)))
+          (cond ((null original)
+                 (when (probe-file path)
+                   (error 'bad-argument :message (format nil "~A exists; edit it instead. Nothing was written.~%"
+                                                         (batch-file-name file)))))
+                ((not (equal (and (probe-file path)
+                                  (src:text-hash (alexandria:read-file-into-string path :external-format :utf-8)))
+                             (src:parsed-source-hash original)))
+                 (error 'bad-argument :message (format nil "~A changed on disk during the call. Nothing was written; retry.~%"
+                                                       (batch-file-name file))))))))
+    (with-text (s)
+      (handler-bind ((src:stale-source
+                       (lambda (c)
+                         (declare (ignore c))
+                         (error 'bad-argument
+                                :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
+                                                 (reverse written))))))
+        (dolist (file files)
+          (write-string (write-batch-file file dry-run) s)
+          (push (batch-file-name file) written)))
+      (when (and (not dry-run) (arg-bool args "compile"))
+        (dolist (file files)
+          (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s))))))
+
+(defun run-edits (args)
+  "The edit tool: ARGS's edits in order on in-memory texts, each verified, then
+every changed file written; one failure writes nothing."
+  (let* ((items (edit-items args))
+         (batch (make-edit-batch))
+         (ops (loop for item in items
+                    for i from 0
+                    collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
+                              (item-op item))))
+         (lines (flet ((run ()
+                         (loop for item in items
+                               for op in ops
+                               for i from 0
+                               collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
+                                         (format nil "~D ~A" i (run-item batch op item args))))))
+                  (if (every (lambda (op) (string= op "new-file")) ops)
+                      (run)
+                      (indented-for-project #'run)))))
+    (with-text (s)
+      (format s "~{~A~%~}" lines)
+      (write-string (write-batch batch args) s))))
+
+(defparameter +edit-item+
+  (input-schema (list "op" "string" nil :required t :enum *edit-ops*)
+                '("path" "string" nil) '("locator" "string" nil) '("code" "string" nil)
+                '("where" "string" "insert, move" :enum ("before" "after"))
+                '("head" "string" "wrap")
+                '("direction" "string" "slurp, barf" :enum ("forward" "backward"))
+                '("target_locator" "string" "move") '("target_path" "string" "move")
+                '("target_expected_hash" "string" "move")
+                '("index" "integer" "repair: imbalance")
+                '("symbol" "string" nil) '("package" "string" nil)
+                '("new_name" "string" "rename-symbol")
+                '("expected_hash" "string" nil)))
+
+(define-tool "edit"
+    (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."
+          :kind :write)
+    (input-schema '("path" "string" nil)
+                  (list "edits" "array" nil :required t :items +edit-item+)
+                  +dry-run+ +compile+ +edit-connection+)
+  (run-edits args))

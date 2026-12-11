@@ -87,6 +87,19 @@ with KEYS and closed afterwards."
 (defun approval-p (tools name &rest kv)
   (a:tool-needs-approval-p tools name (apply #'json-args kv)))
 
+(defparameter +edit-call-keys+ '("compile" "dry_run" "connection" "verbose")
+  "Arguments of the edit call itself; the others go in its one item.")
+
+(defun edit-kv (&rest kv)
+  "The edit tool's arguments (alternating keys and values) for one operation:
+KV mixes the item's fields and the call's (+EDIT-CALL-KEYS+)."
+  (let ((call '()) (item '()))
+    (loop for (k v) on kv by #'cddr
+          do (if (member k +edit-call-keys+ :test #'string=)
+                 (setf call (list* k v call))
+                 (setf item (list* k v item))))
+    (list* "edits" (vector (apply #'args item)) call)))
+
 (defparameter +demo+ (format nil "(defun half (x) (/ x 2))~%~%(defun quarter (x) (half (half x)))~%"))
 
 ;;; Scanner checks

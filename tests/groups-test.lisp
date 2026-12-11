@@ -43,7 +43,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 (deftest code-preset-offers-only-static-tools
   (multiple-value-bind (instructions names bytes templates) (stdio-catalog "code")
     (ok (names-with-prefix names "source-"))
-    (ok (member "edit-structure" names :test #'string=))
+    (ok (member "edit" names :test #'string=))
     (ok (member "output-read" names :test #'string=))
     (ok (null (names-with-prefix names "repl-" "debug-" "inspect" "job-")) "no image tools")
     (ok (search "Locator:" instructions))
@@ -52,7 +52,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (not (search "repl://" instructions)))
     (ok (member "lisp-source:///{+path}" templates :test #'string=))
     (ok (not (find-if (lambda (u) (alexandria:starts-with-subseq "repl://" u)) templates)))
-    (ok (< bytes 6000) (format nil "code catalog ~D bytes" bytes))))
+    ;; 0.5.0: 5344; 0.10.0 (one edit tool): 5343 → 3332
+    (ok (< bytes 3400) (format nil "code catalog ~D bytes" bytes))))
 
 (deftest code-preset-drops-image-arguments
   (with-project (root)
@@ -61,14 +62,14 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
                     (gethash "properties"
                              (mcp:mcp-tool-input-schema
                               (find name (mcp:list-tools *server*) :key #'mcp:mcp-tool-name :test #'string=))))))
-      (ok (not (gethash "compile" (funcall props "edit-replace"))))
-      (ok (not (gethash "connection" (funcall props "edit-structure"))))
+      (ok (not (gethash "compile" (funcall props "edit"))))
+      (ok (not (gethash "connection" (funcall props "edit"))))
       (ok (not (gethash "live" (funcall props "source-outline"))))
-      (ok (gethash "expected_hash" (funcall props "edit-replace"))))
+      (ok (gethash "expected_hash" (gethash "properties" (gethash "items" (gethash "edits" (funcall props "edit")))))))
     ;; the full server still has them, so the copy did not change the shared schema
     (let* ((*server* (lisp-mcp:make-lisp-mcp-server :root root))
-           (replace (find "edit-replace" (mcp:list-tools *server*) :key #'mcp:mcp-tool-name :test #'string=)))
-      (ok (gethash "compile" (gethash "properties" (mcp:mcp-tool-input-schema replace)))))))
+           (edit (find "edit" (mcp:list-tools *server*) :key #'mcp:mcp-tool-name :test #'string=)))
+      (ok (gethash "compile" (gethash "properties" (mcp:mcp-tool-input-schema edit)))))))
 
 (deftest image-preset-offers-only-image-tools
   (multiple-value-bind (instructions names bytes templates) (stdio-catalog "image")
@@ -77,7 +78,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (member "inspect" names :test #'string=))
     (ok (member "job-wait" names :test #'string=))
     (ok (member "output-read" names :test #'string=))
-    (ok (null (names-with-prefix names "source-" "edit-")) "no static tools")
+    (ok (null (names-with-prefix names "source-" "edit")) "no static tools")
     (ok (search "repl-spawn" instructions))
     (ok (search "repl://connections" instructions))
     (ok (not (search "Locator:" instructions)) "no edit rules")
@@ -89,7 +90,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 (deftest each-group-alone
   ;; size budget per group, in bytes of the tools/list response
   ;; 0.8.0: repl 6500 → 7600 (the other runtimes)
-  (loop for (group budget) in '(("source" 2000) ("edit" 3800) ("output" 600) ("repl" 7600)
+  ;; 0.10.0: edit 3800 → 1300 (seven edit tools, 3280 bytes → one, 1269)
+  (loop for (group budget) in '(("source" 2000) ("edit" 1300) ("output" 600) ("repl" 7600)
                                 ("debug" 3000) ("inspect" 2300) ("jobs" 1000))
         do (multiple-value-bind (instructions names bytes) (stdio-catalog group)
              (ok names)
@@ -102,14 +104,17 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 
 (deftest whole-catalog-budget
   (multiple-value-bind (instructions names bytes) (stdio-catalog nil)
-    (ok (= (length names) 57) (format nil "~D tools" (length names)))
+    ;; 0.10.0: seven edit tools became one
+    (ok (= (length names) 51) (format nil "~D tools" (length names)))
     ;; 0.4.1 sent 36.8 KB for 63 tools; half of that at most.
     ;; 0.8.0: +0.8 KB for the other runtimes (repl-trace, backend / program /
     ;; token / url, `context` next to `package`)
-    (ok (<= bytes 19200) (format nil "catalog ~D bytes" bytes))
+    ;; 0.10.0: 18707 → 16516 with one edit tool
+    (ok (<= bytes 16600) (format nil "catalog ~D bytes" bytes))
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
     ;; 0.8.0: +150 for the runtimes and `context`
-    (ok (<= (length instructions) 1900) (format nil "instructions ~D chars" (length instructions)))
+    ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
+    (ok (<= (length instructions) 2350) (format nil "instructions ~D chars" (length instructions)))
     (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
-                    "python" "context is package"))
+                    "python" "context is package" "rename-symbol (symbol, new_name"))
       (ok (search part instructions) part))))

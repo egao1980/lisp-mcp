@@ -186,8 +186,9 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
     ;; the Lisp source tools do not ask a session that is not a Lisp image
     (ok (search "(live: no connection)" (rcall "python" "source-outline" "path" "demo.lisp" "live" t)))
     (ok (search "compile skipped: py is a python session"
-                (rcall "python" "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                       "code" "(defun half (x) (/ x 2.0))" "compile" t)))))
+                (apply #'rcall "python" "edit"
+                       (edit-args (list "path" "demo.lisp" "op" "replace" "locator" "defun half"
+                                        "code" "(defun half (x) (/ x 2.0))" "compile" t)))))))
 
 (deftest node-session
   (with-runtime ("node" "repl-backend-cdp" ("node") "backend" "node" '())
