@@ -252,6 +252,8 @@ Run it with `roswell/lisp-check.ros`, or from any image: `(lisp-mcp/check:run '(
             -e '(lisp-mcp/check:main :args (list "format" "--diff" "src/"))'
 ```
 
+lisp-mcp lints itself this way (0.14.1): the `lint` job in `.github/workflows/test.yml` runs `check` and `format --check` with this checkout's `lisp-mcp/check`. Its sources are formatted with lisp-source-protocol 0.4.1, which keys learned `&body` macros by home package, so the edit tool and `format` agree.
+
 ## Test
 
 ```bash
