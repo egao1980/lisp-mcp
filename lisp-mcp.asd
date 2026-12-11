@@ -4,7 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.3.0")
+               (:version "lisp-source-protocol" "0.4.0")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                (:version "repl-protocol" "0.5.0")
                ;; image spawn (project-image-command) and the wire symbols

@@ -15,23 +15,28 @@
       (format nil "comment:~D" (src:offset-line-column (src:node-source node) (src:node-start node)))
       (format nil "path:~{~D~^.~}" (src:node-path node))))
 
-(defun quoted-selector (node)
-  "NODE's selector in double quotes (as parse-locator takes it back), or NIL."
-  (let ((selector (src:node-selector node)))
-    (and selector (format nil "\"~A\"" selector))))
+(defun pattern-text (node)
+  "NODE's shortest pattern, as parse-locator takes it back, or NIL."
+  (src:node-selector node))
 
 (defun located-string (node)
-  "NODE's selector, PATH-STRING and the #+/#- prefix it sits under, if any."
-  (format nil "~@[~A  ~]~A~@[  under ~A~]" (quoted-selector node) (path-string node) (src:feature-prefix node)))
+  "NODE's pattern, PATH-STRING and the #+/#- prefix it sits under, if any."
+  (format nil "~@[~A  ~]~A~@[  under ~A~]" (pattern-text node) (path-string node) (src:feature-prefix node)))
 
 (defun path-and-selector (node kind name)
-  "PATH-STRING of NODE, then its selector unless that is just KIND or \"KIND NAME\"."
-  (let ((selector (src:node-selector node)))
-    (format nil "~A~@[ \"~A\"~]" (path-string node)
-            (and selector
-                 (not (string-equal selector kind))
-                 (not (string-equal selector (format nil "~A ~A" kind name)))
-                 selector))))
+  "PATH-STRING of NODE, then its pattern unless the outline line already
+says it: (KIND NAME ___), (KIND NAME) or (KIND ___), NAME maybe :NAME,
+#:NAME or \"NAME\"."
+  (let ((pattern (pattern-text node)))
+    (format nil "~A~@[ ~A~]" (path-string node)
+            (and pattern
+                 (notany (lambda (said) (string-equal pattern said))
+                         (cons (format nil "(~A ___)" kind)
+                               (loop for n in (list name (format nil ":~A" name) (format nil "#:~A" name)
+                                                    (format nil "~S" (princ-to-string name)))
+                                     collect (format nil "(~A ~A ___)" kind n)
+                                     collect (format nil "(~A ~A)" kind n))))
+                 pattern))))
 
 (defun render-diagnostics (parsed name &key (lint '()))
   (with-text (s)

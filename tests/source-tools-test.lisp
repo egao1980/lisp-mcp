@@ -49,8 +49,8 @@ whatever the server's own features."
   (with-project (root)
     (write-project-file root "branches.lisp" *branches*)
     (let ((outline (call "source-outline" "path" "branches.lisp")))
-      (ok (search "#+sbcl defun impl ()  [path:1.1 \"defun impl[1]\"]" outline))
-      (ok (search "#-sbcl defun impl ()  [path:2.1 \"defun impl[2]\"]" outline)))
+      (ok (search "#+sbcl defun impl ()  [path:1.1 (:nth 1 (defun impl ___))]" outline))
+      (ok (search "#-sbcl defun impl ()  [path:2.1 (:nth -1 (defun impl ___))]" outline)))
     (ok (search "#-sbcl (defun impl () :other)" (call "source-read" "path" "branches.lisp" "locator" "path:2")))
     (multiple-value-bind (text error) (call "source-read" "path" "branches.lisp" "locator" "defun impl")
       (ok error "two definitions")
@@ -176,7 +176,7 @@ goes after the closing parens."
   (ok (equal (lisp-mcp:parse-locator "comment:12-14") '(:comment 12 14)))
   (ok (equal (lisp-mcp:parse-locator "defmethod print-object (my-class t)")
              '(:definition "defmethod" "print-object" "(my-class t)")))
-  (ok (equal (lisp-mcp:parse-locator "nonsense") '(:select (:child (:head "NONSENSE") :index nil :near nil :text "nonsense"))))
+  (ok (equal (lisp-mcp:parse-locator "nonsense") '(:select (:child (:head "NONSENSE") :text "nonsense"))))
   ;; #24: junk after a locator is refused, not dropped
   (ok (signals (lisp-mcp:parse-locator "path:7 L18") 'lisp-mcp::bad-argument))
   (ok (signals (lisp-mcp:parse-locator "line:12x") 'lisp-mcp::bad-argument))
@@ -186,6 +186,7 @@ goes after the closing parens."
     (ok (search "\"defun parse-amount\" or \"path:5\"" text) text))
   ;; a close-match line pasted back reads its quoted locator
   (ok (equal (lisp-mcp:parse-locator "\"defun frob\"  path:3, line 12") '(:definition "defun" "frob")))
+  (ok (eq :pattern (first (lisp-mcp:parse-locator "(defun frob ___)  path:3, line 12"))) "a pasted result line")
   (ok (equal (lisp-mcp:parse-locator "  path:3 ") '(:path 3))))
 
 (deftest top-level-comments-are-editable
@@ -437,7 +438,7 @@ goes after the closing parens."
                '("op" "delete" "locator" "defun b"))
       (ok error)
       (ok (search "edits[2] replace \"defun nope\": No form matches" text) text)
-      (ok (search "\"defun a\"  path:1" text) "the usual retry information"))
+      (ok (search "(defun a ___)  path:1" text) "the usual retry information"))
     (ok (equal (project-text root "three.lisp") *three*))
     (ok (equal (project-text root "src/demo.lisp") *demo*))
     (multiple-value-bind (text error)

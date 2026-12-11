@@ -296,10 +296,14 @@ the files it creates. Second value: true when BATCH has changed none."
       (format nil "new-file ~A" (relative-name file)))))
 
 (defun other-selector (node locator)
-  "NODE's quoted selector when LOCATOR is not already it, else NIL."
-  (let ((selector (src:node-selector node)))
-    (and selector (string/= selector (string-trim " " locator))
-         (format nil "\"~A\"" selector))))
+  "NODE's pattern unless LOCATOR already says it: the pattern itself, or
+the shorthand \"defun foo\" of (defun foo ___). Else NIL."
+  (let ((pattern (pattern-text node))
+        (locator (string-trim " " locator)))
+    (and pattern
+         (string/= pattern locator)
+         (not (string-equal pattern (format nil "(~A ___)" locator)))
+         pattern)))
 
 (defun run-item (batch op item args)
   "Plan ITEM (operation OP) on BATCH's current texts and apply it. → its line."
