@@ -211,31 +211,42 @@ goes in the hint."
   (or (arg-string item "path") (arg-string args "path")
       (error 'bad-argument :message "Missing path: give it on the item or the call")))
 
-(defun before-p (item)
-  (string-equal (arg-string item "where" "after") "before"))
+(defun item-where (item)
+  "The item's where: :AFTER (default), :BEFORE, :FIRST or :LAST."
+  (let ((where (arg-string item "where" "after")))
+    (or (find where '(:after :before :first :last) :test #'string-equal)
+        (error 'bad-argument :message (format nil "where ~S: use before, after, first or last" where)))))
 
 (defun node-op-plan (op parsed node item)
   "Edit plan of the one-form OP on NODE of PARSED."
   (alexandria:switch (op :test #'string=)
     ("replace" (src:replace-node parsed node (require-arg item "code")))
-    ("insert" (if (before-p item)
+    ("insert" (if (eq (item-where item) :before)
                   (src:insert-before parsed node (require-arg item "code"))
                   (src:insert-after parsed node (require-arg item "code"))))
     ("delete" (src:delete-node parsed node))
     (t (node-plan op parsed node item))))
 
 (defun batch-move (batch file item)
-  "op move: the form next to target_locator, in FILE or target_path."
+  "op move: the form next to target_locator (where before / after), or first /
+last inside it, in FILE or target_path."
   (let* ((target-path (arg-string item "target_path"))
-         (target-file (if target-path (batch-entry batch target-path) file)))
+         (target-file (if target-path (batch-entry batch target-path) file))
+         (where (item-where item)))
     (unless (eq target-file file)
       (check-batch-hash target-file (arg-string item "target_expected_hash") item))
     (let* ((parsed (batch-file-current file))
            (target-parsed (batch-file-current target-file))
-           (node (locate-in parsed (require-arg item "locator")))
-           (target (locate-in target-parsed (require-arg item "target_locator"))))
-      (dolist (plan (src:move-node parsed node target-parsed target :where (if (before-p item) :before :after)))
-        (batch-apply batch plan))
+           (node (locate-in parsed (require-arg item "locator"))))
+      (multiple-value-bind (target side)
+          (if (member where '(:first :last))
+              (call-with-locator target-parsed (require-arg item "target_locator")
+                                 (lambda (l) (src:insertion-point target-parsed l where)))
+              (values (locate-in target-parsed (require-arg item "target_locator")) where))
+        (when (eq side :into)
+          (error 'bad-argument :message "move into an empty list: insert the code there and delete the form instead"))
+        (dolist (plan (src:move-node parsed node target-parsed target :where side))
+          (batch-apply batch plan)))
       (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
               (arg-string item "target_locator") (batch-file-name target-file)))))
 
@@ -284,6 +295,16 @@ the files it creates. Second value: true when BATCH has changed none."
                                                       :current (src:read-source text :path file)))
       (format nil "new-file ~A" (relative-name file)))))
 
+(defun other-selector (node locator)
+  "NODE's pattern unless LOCATOR already says it: the pattern itself, or
+the shorthand \"defun foo\" of (defun foo ___). Else NIL."
+  (let ((pattern (pattern-text node))
+        (locator (string-trim " " locator)))
+    (and pattern
+         (string/= pattern locator)
+         (not (string-equal pattern (format nil "(~A ___)" locator)))
+         pattern)))
+
 (defun run-item (batch op item args)
   "Plan ITEM (operation OP) on BATCH's current texts and apply it. → its line."
   (alexandria:switch (op :test #'string=)
@@ -307,8 +328,16 @@ the files it creates. Second value: true when BATCH has changed none."
             (batch-apply batch (src:add-export parsed (require-arg item "package") (require-arg item "symbol")))
             (format nil "add-export ~A ~A" (arg-string item "symbol") (batch-file-name file)))
            (t
-            (batch-apply batch (node-op-plan op parsed (locate-in parsed (require-arg item "locator")) item))
-            (format nil "~A ~S ~A" op locator (batch-file-name file)))))))))
+            (let ((where (item-where item))
+                  (locator (require-arg item "locator")))
+              (if (and (string= op "insert") (member where '(:first :last)))
+                  (multiple-value-bind (anchor side)
+                      (call-with-locator parsed locator (lambda (l) (src:insertion-point parsed l where)))
+                    (batch-apply batch (src:insert-at parsed anchor side (require-arg item "code")))
+                    (format nil "insert ~S ~(~A~) ~A" locator where (batch-file-name file)))
+                  (let ((node (locate-in parsed locator)))
+                    (batch-apply batch (node-op-plan op parsed node item))
+                    (format nil "~A ~S ~A~@[ = ~A~]" op locator (batch-file-name file) (other-selector node locator))))))))))))
 
 (defun edit-items (args)
   "The edits argument as a list of JSON objects, or a BAD-ARGUMENT."
@@ -432,7 +461,7 @@ every changed file written; one failure writes nothing."
 (defparameter +edit-item+
   (input-schema (list "op" "string" nil :required t :enum *edit-ops*)
                 '("path" "string" nil) '("locator" "string" nil) '("code" "string" nil)
-                '("where" "string" "insert, move" :enum ("before" "after"))
+                '("where" "string" nil :enum ("before" "after" "first" "last"))
                 '("head" "string" "wrap")
                 '("direction" "string" "slurp, barf" :enum ("forward" "backward"))
                 '("target_locator" "string" "move") '("target_path" "string" "move")

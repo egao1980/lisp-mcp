@@ -15,9 +15,28 @@
       (format nil "comment:~D" (src:offset-line-column (src:node-source node) (src:node-start node)))
       (format nil "path:~{~D~^.~}" (src:node-path node))))
 
+(defun pattern-text (node)
+  "NODE's shortest pattern, as parse-locator takes it back, or NIL."
+  (src:node-selector node))
+
 (defun located-string (node)
-  "PATH-STRING of NODE, plus the #+/#- prefix it sits under, if any."
-  (format nil "~A~@[  under ~A~]" (path-string node) (src:feature-prefix node)))
+  "NODE's pattern, PATH-STRING and the #+/#- prefix it sits under, if any."
+  (format nil "~@[~A  ~]~A~@[  under ~A~]" (pattern-text node) (path-string node) (src:feature-prefix node)))
+
+(defun path-and-selector (node kind name)
+  "PATH-STRING of NODE, then its pattern unless the outline line already
+says it: (KIND NAME ___), (KIND NAME) or (KIND ___), NAME maybe :NAME,
+#:NAME or \"NAME\"."
+  (let ((pattern (pattern-text node)))
+    (format nil "~A~@[ ~A~]" (path-string node)
+            (and pattern
+                 (notany (lambda (said) (string-equal pattern said))
+                         (cons (format nil "(~A ___)" kind)
+                               (loop for n in (list name (format nil ":~A" name) (format nil "#:~A" name)
+                                                    (format nil "~S" (princ-to-string name)))
+                                     collect (format nil "(~A ~A ___)" kind n)
+                                     collect (format nil "(~A ~A)" kind n))))
+                 pattern))))
 
 (defun render-diagnostics (parsed name &key (lint '()))
   (with-text (s)
@@ -69,7 +88,7 @@ comment blocks are listed where they are, with their comment:L locator."
                    (format s "  ~5@A  ~@[~A ~]~A ~A~@[ ~A~]  [~A]~@[ ~S~]~@[ ~A~]~%"
                            line (src:feature-prefix node)
                            (src:outline-entry-kind e) (string-downcase (src:outline-entry-name e))
-                           (src:outline-entry-lambda-list e) (path-string node)
+                           (src:outline-entry-lambda-list e) (path-and-selector node (src:outline-entry-kind e) (src:outline-entry-name e))
                            (let ((doc (src:outline-entry-docstring e)))
                              (and doc (subseq doc 0 (min 70 (or (position #\Newline doc) (length doc))))))
                            (and marks (case mark ((t) "[image: defined]") ((nil) "[image: not loaded]") (t nil)))))))))

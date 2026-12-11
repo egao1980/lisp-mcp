@@ -83,67 +83,26 @@ spelling; absent or null gives DEFAULT."
 ;;; Locators
 
 (defun parse-locator (string)
-  "Locator syntax (documented once, in the server instructions):
-  defun foo | defmethod print-object (my-class t) | defclass bar  → by definition
-  path:0.2.1   → structural path (top-level index, then child indices)
-  line:12 | line:12:4   → innermost form at line (1-based) / column (0-based);
-                          on a top-level comment, its comment block
-  offset:120   → innermost form containing character offset
-  hash:abcd…   → top-level form whose text hash matches
-  comment:12 | comment:12-14  → the comment block starting on line 12 (to 14)
-A locator in double quotes at the start (as a missed locator's close matches
-print it: \"defun foo\"  path:3, line 12) is read without the rest."
-  (let* ((s (string-trim " " string))
-         (colon (position #\: s)))
-    (when (and (plusp (length s)) (char= (char s 0) #\"))
-      (let ((close (position #\" s :start 1)))
+  "STRING as a locator (lisp-source-protocol's STRING-LOCATOR):
+  (defun foo _ ___ (:target (let ___)))  → a pattern, the main form
+  defun foo | defmethod m (c t)          → a definition
+  defun foo//let | //defun x | f/@body   → a string selector
+  path:0.2.1 | line:12[:col] | offset:N | hash:H | comment:N[-M]
+A result line pasted whole is read up to its path: (setf a x)  path:3.1
+and \"defun foo\"  path:3 give the pattern or the quoted locator."
+  (let ((s (string-trim " " string)))
+    (let ((cut (and (plusp (length s)) (char= (char s 0) #\()
+                    (or (search "  path:" s) (search "  comment:" s)))))
+      (when cut (setf s (string-trim " " (subseq s 0 cut)))))
+    (when (and (> (length s) 2) (char= (char s 0) #\"))
+      (let ((close (or (search "\"  " s)
+                       (and (char= (char s (1- (length s))) #\")
+                            ;; \"x\" alone is a string step
+                            (find-if (lambda (c) (member c '(#\Space #\/))) s)
+                            (1- (length s))))))
         (when (and close (> close 1))
           (return-from parse-locator (parse-locator (subseq s 1 close))))))
-    (flet ((ints (text sep example)
-             ;; strict: digits only, so "path:7 L18" is refused, not read as path:7
-             (mapcar (lambda (part)
-                       (if (and (plusp (length part)) (every #'digit-char-p part))
-                           (parse-integer part)
-                           (error 'bad-argument
-                                  :message (format nil "Bad locator ~S: write it as ~A, with nothing after it"
-                                                   string example))))
-                     (uiop:split-string text :separator sep))))
-      (cond ((and colon (string-equal (subseq s 0 colon) "path"))
-             (cons :path (ints (subseq s (1+ colon)) "." "\"path:7\" or \"path:0.2.1\"")))
-            ((and colon (string-equal (subseq s 0 colon) "line"))
-             (destructuring-bind (line &optional (column 0) &rest more)
-                 (ints (subseq s (1+ colon)) ":" "\"line:12\" or \"line:12:4\"")
-               (when more
-                 (error 'bad-argument :message (format nil "Bad locator ~S: write it as \"line:12\" or \"line:12:4\"" string)))
-               (list :line line :column column)))
-            ((and colon (string-equal (subseq s 0 colon) "offset"))
-             (list :offset (first (ints (subseq s (1+ colon)) "," "\"offset:120\""))))
-            ((and colon (string-equal (subseq s 0 colon) "hash"))
-             (list :hash (subseq s (1+ colon))))
-            ((and colon (string-equal (subseq s 0 colon) "comment"))
-             (destructuring-bind (line &optional last &rest more)
-                 (ints (subseq s (1+ colon)) "-" "\"comment:12\" or \"comment:12-14\"")
-               (when more
-                 (error 'bad-argument :message (format nil "Bad locator ~S: write it as \"comment:12\" or \"comment:12-14\"" string)))
-               (list* :comment line (and last (list last)))))
-            (t
-             (let* ((space (position #\Space s))
-                    (op (and space (subseq s 0 space)))
-                    (rest (and space (string-trim " " (subseq s space))))
-                    (paren (and rest (position #\( rest)))
-                    (name (and rest (string-trim " " (if paren (subseq rest 0 paren) rest)))))
-               (unless (and op (plusp (length rest)))
-                 (error 'bad-argument
-                        :message (format nil "Bad locator ~S: use e.g. \"defun foo\", \"path:0.2\", \"line:12\", \"comment:12\"" string)))
-               ;; one name after the operator: "defun foo  path:5 L12" is two locators
-               (when (and (find-if (lambda (c) (member c '(#\Space #\Tab))) name)
-                          (not (char= (char name 0) #\|)))
-                 (error 'bad-argument
-                        :message (format nil "Bad locator ~S: give one locator, e.g. \"~A ~A\"~@[ or \"~A\"~]"
-                                         string op (subseq name 0 (position #\Space name))
-                                         (find-if (lambda (w) (alexandria:starts-with-subseq "path:" w))
-                                                  (uiop:split-string name :separator " ")))))
-               (if paren
-                   (list :definition op name (subseq rest paren))
-                   (list :definition op rest))))))))
+    (handler-case (src:string-locator s)
+      (src:bad-selector (e)
+        (error 'bad-argument :message (format nil "~A~%" e))))))
 

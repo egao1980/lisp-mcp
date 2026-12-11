@@ -71,7 +71,7 @@
       (ok error)
       (ok (search "Close matches" text))
       (ok (search "defun frob" text))
-      (ok (search "\"defun frob\"  path:" text) "#24: close matches print their exact locator"))
+      (ok (search "(defun frob ___)  path:" text) "#24: close matches print their exact locator"))
     (ok (search "Bad locator" (nth-value 0 (call "source-read" "path" "src/demo.lisp" "locator" "path:1 L18"))))
     (ok (search "defun caller" (nth-value 0 (call "source-read" "path" "src/demo.lisp" "locator" "defun calelr")))
         "a typo finds the definition")

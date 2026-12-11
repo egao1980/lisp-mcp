@@ -47,11 +47,20 @@ and the call's (*CALL-KEYS*)."
     (alexandria:write-string-into-file text path :if-exists :supersede)
     path))
 
+(defun delete-project-root (root)
+  "Delete ROOT. Windows: a just-closed image can hold it a moment, so retry."
+  (loop for attempt from 1
+        do (handler-case
+               (return (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))
+             (file-error (e)
+               (when (>= attempt 40) (error e))
+               (sleep 0.25)))))
+
 (defmacro with-project ((root) &body body)
   `(let* ((,root (uiop:ensure-directory-pathname
                   (merge-pathnames (format nil "lisp-mcp-test-~D/" (random 1000000 (make-random-state t)))
                                    (uiop:temporary-directory))))
           (*server* (progn (ensure-directories-exist ,root)
-                           (lisp-mcp:make-lisp-mcp-server :root ,root))))
+                      (lisp-mcp:make-lisp-mcp-server :root ,root))))
      (unwind-protect (progn ,@body)
-       (uiop:delete-directory-tree ,root :validate t :if-does-not-exist :ignore))))
+       (delete-project-root ,root))))
