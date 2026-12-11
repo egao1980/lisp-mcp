@@ -330,3 +330,63 @@ with NAME (something the runtime defines) and EXPRESSION (code with a value)."
   (with-runtime ("powershell" "repl-backend-powershell" ("pwsh" "powershell") "backend" "powershell" '())
     (rcall "powershell" "repl-eval" "code" "function Add-Two($a, $b) { $a + $b }")
     (tool-matrix "powershell" "Add-Two" "Add-Two 1 2")))
+
+;;; #49: a Lisp repl-eval that enters the debugger got no answer once, after
+;;; python, zsh, node and powershell sessions were spawned and dropped in the
+;;; same server. One server: each runtime that is installed is spawned, used
+;;; and dropped, then a Lisp image must answer (/ 1 0) with its debugger.
+
+(defun spawn-eval-drop (runtime system programs code &rest spawn-arguments)
+  "In the current server: spawn RUNTIME, eval CODE, disconnect. → T when it ran,
+NIL when RUNTIME-MISSING skipped it."
+  (let ((missing (apply #'runtime-missing system programs)))
+    (if missing
+        (progn (format t "~&    [~A] skipped: ~A~%" runtime missing) nil)
+        (multiple-value-bind (text error) (apply #'rcall runtime "repl-spawn" spawn-arguments)
+          (declare (ignore text))
+          (ok (not error) (format nil "~A spawned" runtime))
+          (unwind-protect (ok (not (nth-value 1 (rcall runtime "repl-eval" "code" code)))
+                              (format nil "~A evaluated" runtime))
+            (rcall runtime "repl-disconnect"))
+          t))))
+
+(defun call-within (seconds tool &rest kvs)
+  "CALL TOOL on a thread, waiting at most SECONDS.
+→ (values text error-p answered-p); a call still running is left to its thread."
+  (let* ((server *server*) (result nil)
+         (thread (bt2:make-thread (lambda ()
+                                    (let ((*server* server))
+                                      (setf result (multiple-value-list (apply #'call tool kvs)))))
+                                  :name (format nil "lisp-mcp test ~A" tool))))
+    (loop repeat (* 10 seconds) while (bt2:thread-alive-p thread) do (sleep 0.1))
+    (cond ((bt2:thread-alive-p thread) (values nil nil nil))
+          (t (bt2:join-thread thread) (values (first result) (second result) t)))))
+
+(deftest lisp-debugger-after-other-runtimes
+  (with-project (root)
+    (let ((ran (remove nil (list (and (spawn-eval-drop "python" "repl-backend-python" '("python3") "6 * 7"
+                                                       "backend" "python")
+                                      "python")
+                                 (and (spawn-eval-drop "zsh" "repl-backend-shell" '("zsh") "echo hi"
+                                                       "backend" "shell" "program" "zsh")
+                                      "zsh")
+                                 (and (spawn-eval-drop "node" "repl-backend-cdp" '("node") "6 * 7"
+                                                       "backend" "node")
+                                      "node")
+                                 (and (spawn-eval-drop "powershell" "repl-backend-powershell" '("pwsh" "powershell")
+                                                       "6 * 7" "backend" "powershell")
+                                      "powershell")))))
+      (format t "~&    [#49] runtimes used before the Lisp image: ~:[none~;~:*~{~A~^, ~}~]~%" ran))
+    (ok (search "SBCL" (call "repl-spawn")) "a Lisp image spawned")
+    (unwind-protect
+         (progn
+           (ok (search "*swank-" (call "repl-list")))
+           (ok (search "=> \"" (call "repl-eval" "code" "(lisp-implementation-version)")))
+           (multiple-value-bind (text error answered) (call-within 90 "repl-eval" "code" "(/ 1 0)" "timeout" 60)
+             (declare (ignore error))
+             (ok answered "repl-eval (/ 1 0) answers within 90 s")
+             (ok (and text (search "DEBUGGER level 1" text)) "the answer is the debugger state")
+             (ok (and text (search "DIVISION-BY-ZERO" text :test #'char-equal)) "it names the condition"))
+           (ok (search "Aborted" (call "debug-invoke-restart" "restart" 0)))
+           (ok (search "Not in the debugger" (call "debug-state"))))
+      (call "repl-disconnect"))))
