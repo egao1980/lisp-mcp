@@ -37,9 +37,18 @@ connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING."
 
 (defvar *tools* '() "List of (name description schema annotations handler), newest first.")
 
-(defmacro define-tool (name (args-var &key description (kind :read)) schema &body body)
+(defvar *tool-needs* (make-hash-table :test #'equal)
+  "0.14.0 (#43): tool name → (NEEDS LISP-ONLY), from DEFINE-TOOL. NEEDS lists the
+repl-protocol functions (or capability keywords) the tool calls on a
+connection; LISP-ONLY is true when only a Common Lisp image can run it. They
+are facts of the tool visibility program (visibility.lisp).")
+
+(defmacro define-tool (name (args-var &key description (kind :read) needs lisp-only) schema &body body)
   "Register tool NAME. KIND is :READ (readOnlyHint) or :WRITE (no annotations:
 the defaults, readOnlyHint false and destructiveHint true, say it).
+NEEDS (0.14.0) lists the repl-protocol functions, or capability keywords, the
+tool calls on a connection; LISP-ONLY says only a Common Lisp image can run
+it. A tool with neither is listed whatever is connected (see visibility.lisp).
 BODY runs with ARGS-VAR bound to the JSON arguments object and returns text.
 A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HANDLER)."
   `(progn
@@ -49,6 +58,7 @@ A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HAN
                  (capability-handler
                   ,name (lambda (,args-var) (declare (ignorable ,args-var)) ,@body)))
            *tools*)
+     (setf (gethash ,name *tool-needs*) (list ',needs ,(and lisp-only t)))
      ,name))
 
 ;; Common arguments carry no description: the server instructions explain

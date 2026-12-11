@@ -7,7 +7,7 @@
                            :tools (list tools) keys))
 
 (deftest agent-sees-the-source
-  (with-tools (tools root :groups "image") '()
+  (with-tools (tools root :groups "image" :tool-list :all) '()
     (let ((agent (lisp-agent tools '("done") (list nil))))
       (ok (equal (lisp-tools-names tools) (mapcar #'llm:llm-tool-name (a:collect-run-tools agent))))
       (ok (eq tools (a:find-agent-tool agent "repl-eval")))

@@ -6,7 +6,7 @@
   "Serve initialize + tools/list + resources/templates/list over stdio with
 groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
   (with-project (root)
-    (let ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tools tools))
+    (let ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tools tools :tool-list :all))
           (out (make-string-output-stream)))
       (mcp:backend-mcp-serve (mcp-backend-stdio:make-stdio-mcp-backend) *server*
                              :input (make-string-input-stream
@@ -115,7 +115,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     ;; 0.8.0: +150 for the runtimes and `context`
     ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
     ;; 0.11.0: 2316 → 2573, patterns and where first/last
-    (ok (<= (length instructions) 2600) (format nil "instructions ~D chars" (length instructions)))
+    ;; 0.14.0: 2573 → 2616, tools show once a connection can run them
+    (ok (<= (length instructions) 2650) (format nil "instructions ~D chars" (length instructions)))
     (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
                     "python" "context is package" "rename-symbol (symbol, new_name"))
       (ok (search part instructions) part))))

@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -16,7 +16,10 @@
                (:version "mcp-protocol" "0.3.1")
                (:version "mcp-backend-stdio" "0.2.0")
                ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
-               (:version "cl-stack-pathlib" "0.4.0"))
+               (:version "cl-stack-pathlib" "0.4.0")
+               ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
+               (:version "logic-protocol" "0.8.0")
+               (:version "logic-backend-datalog" "0.8.0"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
@@ -38,6 +41,7 @@
                (:file "tools-repl")
                (:file "output")
                (:file "jobs")
+               (:file "visibility")
                (:file "server")
                (:file "main"))
   :in-order-to ((test-op (test-op "lisp-mcp/tests"))))
@@ -50,7 +54,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -80,6 +84,8 @@
                (:file "output-test")
                (:file "repl-tools-test")
                (:file "runtimes-test")
+               ;; 0.14.0 (#43): uses runtimes-test's stdio helpers
+               (:file "visibility-test")
                (:file "jobs-test")
                (:file "groups-test")
                (:file "check-test"))
@@ -88,7 +94,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"

@@ -68,7 +68,7 @@
         (ok (not (member n names :test #'string=)) n)))))
 
 (deftest descriptors
-  (with-tools (tools root) '()
+  (with-tools (tools root :tool-list :all) '() ; 0.14.0: every tool, connected or not
     (let ((descs (a:list-agent-tools tools)))
       (ok (equal (lisp-tools-names tools) (mapcar #'llm:llm-tool-name descs)))
       (ok (every (lambda (d) (equal "object" (gethash "type" (llm:llm-tool-parameters d)))) descs))
@@ -91,6 +91,29 @@
   (with-tools (tools root :mode :observe) '()
     (ok (not (a:tool-executable-p tools "edit")))
     (ok (a:tool-executable-p tools "repl-eval"))))
+
+(deftest descriptors-follow-the-connections
+  ;; 0.14.0 (#43): by default the catalog is what lisp-mcp's tools/list shows
+  (with-tools (tools root) '()
+    (let ((names (mapcar #'llm:llm-tool-name (a:list-agent-tools tools))))
+      (ok (member "repl-spawn" names :test #'string=))
+      (ok (member "source-read" names :test #'string=))
+      (ok (not (member "repl-eval" names :test #'string=)) "no connection: no repl-eval"))
+    (ok (a:tool-executable-p tools "repl-eval") "a hidden tool can still be called")
+    (ok (has "No live image" (message (failure (tool tools "repl-eval" "code" "1")))))
+    (ok (has "repl-eval is hidden" (tool tools "repl-list" "tool" "repl-eval")))
+    (let ((shell (find-if (lambda (p) (nth-value 1 (repl-protocol:find-program p))) '("bash" "zsh" "sh"))))
+      (if (or (null shell) (not (asdf:find-system "repl-backend-shell" nil)))
+          (skip "no shell session")
+          (progn
+            (tool tools "repl-spawn" "backend" "shell" "program" shell)
+            (ok (find "repl-eval" (a:list-agent-tools tools) :key #'llm:llm-tool-name :test #'string=)
+                "a shell session: repl-eval")
+            (ok (not (find "repl-run-tests" (a:list-agent-tools tools) :key #'llm:llm-tool-name :test #'string=))
+                "no Lisp image: no repl-run-tests")
+            (tool tools "repl-disconnect")
+            (ok (not (find "repl-eval" (a:list-agent-tools tools) :key #'llm:llm-tool-name :test #'string=))
+                "disconnected: no repl-eval"))))))
 
 (deftest static-calls-match-the-mcp-server
   (with-tools (tools root) `(("demo.lisp" ,+demo+))

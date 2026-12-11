@@ -3,7 +3,8 @@
   (:local-nicknames (#:src #:lisp-source-protocol)
                     (#:repl #:repl-protocol)
                     (#:mcp #:mcp-protocol)
-                    (#:fs #:cl-stack-pathlib))
+                    (#:fs #:cl-stack-pathlib)
+                    (#:logic #:logic-protocol))
   (:export #:make-lisp-mcp-server
            #:lisp-mcp-state
            #:*state*

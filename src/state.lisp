@@ -122,6 +122,29 @@ list of group and preset names (\"code\", \"image\", \"all\", \"source,edit\")."
       ;; catalog order, no duplicates
       (remove-if-not (lambda (g) (member g groups)) *tool-groups*))))
 
+;;; 0.14.0 (#43): tools/list shows the tools a live connection can run
+;;; (visibility.lisp); the mode says what happens around that.
+
+(defparameter *tool-list-modes* '(:live :all-until-connected :all)
+  "Values of --tool-list (LISP_MCP_TOOL_LIST). :LIVE (the default) lists the
+tools some live connection can run, and the tools that need none (lifecycle,
+jobs, output, source and edit); with no connection only those.
+:ALL-UNTIL-CONNECTED lists every tool until the first connection, then as
+:LIVE. :ALL lists every tool always (as before 0.14.0), for a client that
+caches the list and ignores notifications/tools/list_changed.")
+
+(defvar *tool-list* :live
+  "Tool-list mode of a server made without one (see *TOOL-LIST-MODES*).")
+
+(defun parse-tool-list (spec)
+  "Tool-list mode for SPEC: NIL (*TOOL-LIST*), a keyword, or a name such as \"all\"."
+  (let ((mode (cond ((or (null spec) (and (stringp spec) (string= (string-trim " " spec) ""))) *tool-list*)
+                    ((symbolp spec) spec)
+                    (t (find (string-trim " " spec) *tool-list-modes* :test #'string-equal)))))
+    (or (find mode *tool-list-modes*)
+        (error 'bad-argument
+               :message (format nil "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*)))))
+
 (defclass lisp-mcp-state ()
   ((root :initarg :root :accessor state-root
          :documentation "Directory pathname every tool path is resolved against.")
@@ -152,13 +175,24 @@ the event arrives. Set by LISP-MCP/AGENT:MAKE-LISP-TOOLS (H4b image events).")
    (job-hook :initform nil :accessor state-job-hook
              :documentation "NIL, or a function (JOB) FINISH-JOB calls when a detached JOB
 has ended. Set by LISP-MCP/AGENT:MAKE-LISP-TOOLS (H4b image events).")
+   ;; 0.14.0 (#43): which tools tools/list shows (visibility.lisp)
+   (tool-list :initarg :tool-list :initform :live :reader state-tool-list
+              :documentation "A *TOOL-LIST-MODES* keyword.")
+   (visibility :initform nil :accessor state-visibility
+               :documentation "The tool visibility program (logic-protocol), built on first use.")
+   (connection-facts :initform (make-hash-table :test #'equal) :reader state-connection-facts
+                     :documentation "Connection name → the visibility facts it asserted.")
+   (visibility-lock :initform (bt2:make-lock :name "lisp-mcp tool visibility") :reader state-visibility-lock)
+   (server :initform nil :accessor state-server
+           :documentation "The MCP-SERVER serving this state, told when its tool list changes; NIL for an agent tool source.")
    (lock :initform (bt2:make-lock :name "lisp-mcp state") :reader state-lock)))
 
 (defvar *state* nil "The LISP-MCP-STATE of the running server.")
 
-(defun make-state (&key (root (uiop:getcwd)) tool-groups)
+(defun make-state (&key (root (uiop:getcwd)) tool-groups tool-list)
   (make-instance 'lisp-mcp-state :root (uiop:ensure-directory-pathname (truename root))
-                                 :tool-groups (parse-tool-groups tool-groups)))
+                                 :tool-groups (parse-tool-groups tool-groups)
+                                 :tool-list (parse-tool-list tool-list)))
 
 (defun group-on-p (group &key (state *state*))
   (and (member group (state-tool-groups state)) t))
@@ -212,11 +246,13 @@ symlink cannot point outside the root."
 ;;; Connections
 
 (defun add-connection (name conn &key (state *state*))
-  "Register CONN as NAME (now the default) and route its events to the client."
+  "Register CONN as NAME (now the default) and route its events to the client.
+Its capabilities and language become visibility facts (NOTE-CONNECTION)."
   (bt2:with-lock-held ((state-lock state))
     (setf (gethash name (state-connections state)) conn
           (state-default-connection state) name))
   (watch-connection name conn)
+  (note-connection name conn :state state)
   conn)
 
 (defun remove-connection (name &key (state *state*))
@@ -232,7 +268,8 @@ symlink cannot point outside the root."
     (remhash name (state-traces state))
     (when (equal (state-default-connection state) name)
       (setf (state-default-connection state)
-            (loop for k being the hash-keys of (state-connections state) return k)))))
+            (loop for k being the hash-keys of (state-connections state) return k))))
+  (note-connection name nil :state state))
 
 (defun find-connection (&optional name (state *state*))
   "Connection NAME, or the default one."
