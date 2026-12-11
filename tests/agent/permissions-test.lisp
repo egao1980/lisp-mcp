@@ -120,6 +120,7 @@
     (ok (equal '("image:spawn") (resources tools "repl-spawn" "backend" "slynk")))
     (ok (equal '("image:127.0.0.1:4005") (resources tools "repl-connect" "port" 4005)))
     (ok (equal '("image:example.org:4006") (resources tools "repl-connect" "host" "example.org" "port" 4006)))
+    (ok (null (lisp-tools-connection-info tools)) "#46: no connection → NIL")
     (ok (equal '("*") (resources tools "debug-invoke-restart" "restart" 0))
         "no image: the restart is unknown")))
 

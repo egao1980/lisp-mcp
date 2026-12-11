@@ -185,12 +185,20 @@ Output from other threads of a spawned image goes to the image's own log, not to
 
 **Other runtimes through the tool source (0.8.0).** `repl-spawn {"backend": "python"}` (or `node`, `shell` with `program`, `powershell`) works as in the server, with the same capability errors, `context`, `repl-list` and `repl-trace`. Permissions differ, because code for such a session is not Lisp and the form scanner cannot read it:
 
-- `repl-eval`, `debug-eval-in-frame`, `debug-return-from-frame` and `inspect` with code give one resource, `<language>:eval` (`python:eval`, `javascript:eval`, `shell:eval`, `powershell:eval`). It is never observe-safe: such a call always asks, and `:mode :observe` refuses it.
-- `repl-load-system` gives `<language>:load:<name>`; `repl-compile` gives the file and `<language>:eval`.
-- `repl-spawn` gives `image:spawn` for Swank and Slynk and `image:spawn:<backend>` for the others; `repl-connect` with a `url` gives `image:<url>`.
+- `repl-eval`, `debug-eval-in-frame`, `debug-return-from-frame` and `inspect` with code give one resource, `session:<language>:eval` (`session:python:eval`, `session:javascript:eval`, `session:shell:eval`, `session:powershell:eval`). It is never observe-safe: such a call always asks, and `:mode :observe` refuses it.
+- `repl-load-system` gives `session:<language>:load:<name>`; `repl-compile` gives the file and `session:<language>:eval`.
+- `repl-spawn` gives `image:spawn` for Swank and Slynk and `image:spawn:<backend>` for the others.
+- `repl-connect` gives `image:<host>:<port>` for Swank and Slynk, `image:<backend>:<host>:<port>` for `python` and `powershell`, and `image:<backend>:<url>` for `node` and `page`.
 - `repl-trace` is an approval tool.
 - The look-up tools give no resource and do not ask, also on these sessions. See "Read tools that can run user code" above for what they can still touch.
 - An error stop inside a tool call is that call's result, as in a Lisp image. A detached job's end is a `:job` image event.
+
+**Resource names (0.12.0, breaking).**
+
+- Session code is `session:<language>:eval` (was `<language>:eval`), a load `session:<language>:load:<name>` (was `<language>:load:<name>`). A Lisp scan resource such as `lisp:calls x:eval` no longer matches a `*:eval` rule ([#48](https://github.com/egao1980/lisp-mcp/issues/48)). Rewrite rules: `python:eval` → `session:python:eval`, `*:eval` → `session:*:eval`.
+- An attach to a session that is not Lisp names its backend: `image:python:127.0.0.1:5000`, `image:node:ws://…` (was `image:127.0.0.1:5000`, `image:ws://…`). Rules can tell it from a Swank or Slynk attach, which stays `image:<host>:<port>` ([#47](https://github.com/egao1980/lisp-mcp/issues/47)). Match the backend with `image:python:*:*`: that pattern needs host and port, so it does not match a Lisp attach to a host named `python`.
+
+**Connection info (0.12.0).** `(lisp-tools-connection-info tools &optional connection)` gives what a connection says about itself as a plist, with no text to parse: `:name`, `:language` (`:common-lisp`, `:python`, …), `:implementation`, `:version`, `:pid`, `:context`, `:capabilities`, `:spawned`. No such connection → NIL; a closed one is `(:name n :closed t)`, a stopped image `(:name n :spawned t :stopped t)` ([#46](https://github.com/egao1980/lisp-mcp/issues/46)).
 
 ## Test
 
