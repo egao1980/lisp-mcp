@@ -29,11 +29,15 @@ CONN (or NIL): it names the capability and lists what CONN offers."
 
 (defun capability-handler (tool handler)
   "HANDLER for TOOL; a REPL:REPL-NOT-SUPPORTED from the protocol (the
-connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING."
+connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING.
+A REPL:REPL-CONNECTION-ERROR first marks dead the connections it left
+closed (NOTE-LOST-CONNECTIONS, #66), then goes on."
   (lambda (args)
-    (handler-case (funcall handler args)
-      (repl:repl-not-supported (e)
-        (error (capability-missing tool e (job-connection-of args)))))))
+    (handler-bind ((repl:repl-connection-error
+                     (lambda (e) (note-lost-connections (princ-to-string e)))))
+      (handler-case (funcall handler args)
+        (repl:repl-not-supported (e)
+          (error (capability-missing tool e (job-connection-of args))))))))
 
 (defvar *tools* '() "List of (name description schema annotations handler), newest first.")
 

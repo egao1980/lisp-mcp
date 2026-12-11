@@ -96,6 +96,42 @@ ones. When that changes the listed tools, the client is told. → true then."
     (when changed (tools-list-changed state))
     changed))
 
+;;; 0.14.2 (#66): a connection the image ended (it exited, its socket closed)
+;;; stays registered, marked dead, until repl-disconnect; its facts go at once,
+;;; so its tools leave the list. Two ways in: repl-protocol's :CLOSED event
+;;; (Swank, Slynk: the reader sees the socket close) and a call that fails with
+;;; REPL-CONNECTION-ERROR on a connection that is no longer connected (any
+;;; backend, also one without the event).
+
+(defun connection-died (name conn reason &key (state *state*))
+  "Connection NAME (CONN) was ended by the image for REASON: mark it dead and
+drop its visibility facts. Once: NIL when NAME is no longer CONN
+(disconnected, replaced) or is already dead. → true when marked."
+  (when (bt2:with-lock-held ((state-lock state))
+          (and (eq conn (gethash name (state-connections state)))
+               (not (nth-value 1 (gethash name (state-dead state))))
+               (setf (gethash name (state-dead state)) (or reason "connection closed"))))
+    (note-connection name nil :state state)
+    (let ((*state* state))
+      (notify-log "warning" (format nil "repl/~A" name)
+                  "~A is dead: ~A. Its tools are hidden; repl-disconnect removes it." name reason))
+    t))
+
+(defun connection-dead-reason (name &key (state *state*))
+  "Why connection NAME is dead, or NIL while it lives."
+  (bt2:with-lock-held ((state-lock state))
+    (values (gethash name (state-dead state)))))
+
+(defun note-lost-connections (reason &key (state *state*))
+  "Mark dead, for REASON, every connection of STATE that is no longer connected."
+  (when state
+    (loop for (name . conn) in (bt2:with-lock-held ((state-lock state))
+                                 (loop for name being the hash-keys of (state-connections state)
+                                         using (hash-value c)
+                                       collect (cons name c)))
+          unless (ignore-errors (repl:repl-connected-p conn))
+            do (connection-died name conn reason :state state))))
+
 (defun visible-tool-names (&key (state *state*))
   "Names of the tools STATE lists now, in catalog order."
   (let ((visible (bt2:with-lock-held ((state-visibility-lock state))
