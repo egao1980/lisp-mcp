@@ -208,6 +208,8 @@ cl-repo test   # spawns SBCL+Swank and SBCL+Slynk images
 
 The runtime tests (`tests/runtimes-test.lisp`) spawn Python, Node.js, bash, zsh and PowerShell through the tool handlers. Each runs when its program is on `PATH` and its backend system is installed, and is skipped with the reason otherwise. They print every call and its answer.
 
+`lisp-debugger-after-other-runtimes` (#49) spawns each installed runtime, then a Lisp image, and asks for `(/ 1 0)`'s debugger state within 90 s. Its stdio twin (#61) runs the real server as a child process (`main` over stdio, with this image's ASDF registry and fasls) and drives it with mcp-backend-stdio's client. Its shell session is zsh, else bash, else sh.
+
 The suite covers every layer in process, both transports end to end (stdio stream, HTTP app with SSE), resources, progress and log notifications, and live sessions against both backends.
 
 ## License

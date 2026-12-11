@@ -21,9 +21,14 @@ not older than its floor in *BACKENDS*), else the reason to skip."
   (let ((lines (uiop:split-string (string-right-trim '(#\Newline) text) :separator '(#\Newline))))
     (format nil "~{~A~^ | ~}~:[~; | …~]" (subseq lines 0 (min n (length lines))) (> (length lines) n))))
 
+(defvar *caller* 'call
+  "How RCALL reaches the server: a function (tool &rest kvs) → (values text
+error-p). CALL (in process) by default; the stdio test binds a client's.")
+
 (defun rcall (runtime tool &rest kvs)
-  "CALL, printing the call and the head of its answer. → (values text error-p)."
-  (multiple-value-bind (text error) (apply #'call tool kvs)
+  "Call TOOL through *CALLER*, printing the call and the head of its answer.
+→ (values text error-p)."
+  (multiple-value-bind (text error) (apply *caller* tool kvs)
     (format t "~&    [~A] ~A~{ ~A=~S~} →~:[~; ERROR~] ~A~%" runtime tool kvs error (head-lines text))
     (values text error)))
 
@@ -362,31 +367,113 @@ NIL when RUNTIME-MISSING skipped it."
     (cond ((bt2:thread-alive-p thread) (values nil nil nil))
           (t (bt2:join-thread thread) (values (first result) (second result) t)))))
 
+(defun shell-program ()
+  "The shell the #49 tests run a session in: zsh, else bash, else sh (so the
+ubuntu and windows legs run one too). NIL when none is on PATH."
+  (find-if (lambda (p) (nth-value 1 (repl-protocol:find-program p))) '("zsh" "bash" "sh")))
+
+(defun other-runtimes ()
+  "(runtime system programs code . repl-spawn arguments) for each runtime the
+#49 tests use before the Lisp image."
+  (let ((shell (shell-program)))
+    `(("python" "repl-backend-python" ("python3") "6 * 7" "backend" "python")
+      ,@(if shell
+            `((,shell "repl-backend-shell" (,shell) "echo hi" "backend" "shell" "program" ,shell))
+            (progn (format t "~&    [shell] skipped: none of zsh / bash / sh is on PATH~%") '()))
+      ("node" "repl-backend-cdp" ("node") "6 * 7" "backend" "node")
+      ("powershell" "repl-backend-powershell" ("pwsh" "powershell") "6 * 7" "backend" "powershell"))))
+
+(defun debugger-after-other-runtimes (label eval-within)
+  "#49 against the server *CALLER* reaches: spawn, use and drop each runtime
+that is installed, then a Lisp image must answer (/ 1 0) with its debugger.
+EVAL-WITHIN (seconds code) → (values text error-p answered-p)."
+  (let ((ran (loop for spec in (other-runtimes)
+                   when (apply #'spawn-eval-drop spec) collect (first spec))))
+    (format t "~&    [#49 ~A] runtimes used before the Lisp image: ~:[none~;~:*~{~A~^, ~}~]~%" label ran))
+  (ok (search "SBCL" (rcall "lisp" "repl-spawn")) "a Lisp image spawned")
+  (unwind-protect
+       (progn
+         (ok (search "*swank-" (rcall "lisp" "repl-list")))
+         (ok (search "=> \"" (rcall "lisp" "repl-eval" "code" "(lisp-implementation-version)")))
+         (multiple-value-bind (text error answered) (funcall eval-within 90 "(/ 1 0)")
+           (declare (ignore error))
+           (format t "~&    [lisp] repl-eval code=\"(/ 1 0)\" → ~:[no answer within 90 s~;~:*~A~]~%"
+                   (and text (head-lines text)))
+           (ok answered "repl-eval (/ 1 0) answers within 90 s")
+           (ok (and text (search "DEBUGGER level 1" text)) "the answer is the debugger state")
+           (ok (and text (search "DIVISION-BY-ZERO" text :test #'char-equal)) "it names the condition"))
+         (ok (search "Aborted" (rcall "lisp" "debug-invoke-restart" "restart" 0)))
+         (ok (search "Not in the debugger" (rcall "lisp" "debug-state"))))
+    (rcall "lisp" "repl-disconnect")))
+
 (deftest lisp-debugger-after-other-runtimes
   (with-project (root)
-    (let ((ran (remove nil (list (and (spawn-eval-drop "python" "repl-backend-python" '("python3") "6 * 7"
-                                                       "backend" "python")
-                                      "python")
-                                 (and (spawn-eval-drop "zsh" "repl-backend-shell" '("zsh") "echo hi"
-                                                       "backend" "shell" "program" "zsh")
-                                      "zsh")
-                                 (and (spawn-eval-drop "node" "repl-backend-cdp" '("node") "6 * 7"
-                                                       "backend" "node")
-                                      "node")
-                                 (and (spawn-eval-drop "powershell" "repl-backend-powershell" '("pwsh" "powershell")
-                                                       "6 * 7" "backend" "powershell")
-                                      "powershell")))))
-      (format t "~&    [#49] runtimes used before the Lisp image: ~:[none~;~:*~{~A~^, ~}~]~%" ran))
-    (ok (search "SBCL" (call "repl-spawn")) "a Lisp image spawned")
-    (unwind-protect
-         (progn
-           (ok (search "*swank-" (call "repl-list")))
-           (ok (search "=> \"" (call "repl-eval" "code" "(lisp-implementation-version)")))
-           (multiple-value-bind (text error answered) (call-within 90 "repl-eval" "code" "(/ 1 0)" "timeout" 60)
-             (declare (ignore error))
-             (ok answered "repl-eval (/ 1 0) answers within 90 s")
-             (ok (and text (search "DEBUGGER level 1" text)) "the answer is the debugger state")
-             (ok (and text (search "DIVISION-BY-ZERO" text :test #'char-equal)) "it names the condition"))
-           (ok (search "Aborted" (call "debug-invoke-restart" "restart" 0)))
-           (ok (search "Not in the debugger" (call "debug-state"))))
-      (call "repl-disconnect"))))
+    (debugger-after-other-runtimes
+     "in process"
+     (lambda (seconds code) (call-within seconds "repl-eval" "code" code "timeout" 60)))))
+
+;;; #61: the same over stdio JSON-RPC against the real server, as the original
+;;; hang was seen: MAIN in a child Lisp, driven by mcp-backend-stdio's client.
+
+(defun server-child-command (root)
+  "argv that runs lisp-mcp's MAIN over stdio, rooted at ROOT, in a child of
+this Lisp; NIL when this Lisp cannot start itself. The child gets this image's
+ASDF source registry and output translations (the same install tree and
+fasls) through a setup file it loads from ROOT."
+  (let ((lisp (repl-protocol::current-lisp-command))
+        (setup (merge-pathnames "lisp-mcp-child.lisp" root)))
+    (when lisp
+      (with-open-file (out setup :direction :output :if-exists :supersede :external-format :utf-8)
+        (with-standard-io-syntax
+            (format out "(require \"asdf\")~%")
+          (alexandria:when-let ((registry asdf/source-registry:*source-registry-parameter*))
+            (format out "(asdf:initialize-source-registry '~S)~%" registry))
+          (alexandria:when-let ((translations asdf::*output-translations-parameter*))
+            (format out "(asdf:initialize-output-translations '~S)~%" translations))
+          ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
+          (format out "(let ((*standard-output* *error-output*)) (asdf:load-system \"lisp-mcp\"))~%")
+          (format out "(lisp-mcp:main :args (list \"--root\" ~S))~%" (uiop:native-namestring root))))
+      (append lisp (list "--non-interactive" "--load" (uiop:native-namestring setup))))))
+
+(defun client-caller (client &optional (timeout 300))
+  "A *CALLER* over CLIENT: tools/call, signalling MCP-TIMEOUT after TIMEOUT s."
+  (lambda (tool &rest kvs)
+    (let ((result (mcp:call-tool client tool (apply #'mcp:json-object kvs) :timeout timeout)))
+      (values (format nil "~{~A~}" (map 'list (lambda (c) (gethash "text" c)) (gethash "content" result)))
+              (eq t (gethash "isError" result))))))
+
+(defun log-tail (path &optional (lines 20))
+  (let ((text (and (probe-file path) (alexandria:read-file-into-string path :external-format :utf-8))))
+    (if text
+        (format nil "~{~A~^~%~}" (last (uiop:split-string (string-right-trim '(#\Newline) text)
+                                                          :separator '(#\Newline))
+                                       lines))
+        "(no log)")))
+
+(deftest lisp-debugger-after-other-runtimes-over-stdio
+  (with-project (root)
+    (let ((command (server-child-command root))
+          (log (merge-pathnames "server-stderr.log" root))
+          (done nil))
+      (if (null command)
+          (skip "this Lisp cannot start itself (current-lisp-command)")
+          (let ((client (mcp:mcp-connect :backend (mcp-backend-stdio:make-stdio-mcp-backend)
+                                         :command command :directory root :error-output log
+                                         :era :legacy :name "lisp-mcp-test")))
+            (unwind-protect
+                 (progn
+                   (mcp:mcp-initialize client)
+                   (let ((*caller* (client-caller client)))
+                     (ok (search "No connections" (rcall "server" "repl-list")) "the child server answers")
+                     (debugger-after-other-runtimes
+                      "stdio"
+                      (lambda (seconds code)
+                        (handler-case
+                            (multiple-value-bind (text error)
+                                (funcall (client-caller client seconds) "repl-eval" "code" code "timeout" 60)
+                              (values text error t))
+                          (mcp:mcp-timeout () (values nil nil nil))))))
+                   (setf done t))
+              (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10)
+              (unless done
+                (format t "~&    [server] stderr tail:~%~A~%" (log-tail log)))))))))

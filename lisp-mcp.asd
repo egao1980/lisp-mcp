@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.12.2"
+  :version "0.12.3"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -50,7 +50,9 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads")
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+               ;; #61: the client end, to drive a child server over stdio
+               (:version "mcp-protocol" "0.4.0") (:version "mcp-backend-stdio" "0.3.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -68,7 +70,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.12.2"
+  :version "0.12.3"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"
