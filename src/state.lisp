@@ -185,7 +185,8 @@ has ended. Set by LISP-MCP/AGENT:MAKE-LISP-TOOLS (H4b image events).")
    (visibility-lock :initform (bt2:make-lock :name "lisp-mcp tool visibility") :reader state-visibility-lock)
    (server :initform nil :accessor state-server
            :documentation "The MCP-SERVER serving this state, told when its tool list changes; NIL for an agent tool source.")
-   (lock :initform (bt2:make-lock :name "lisp-mcp state") :reader state-lock)))
+   (lock :initform (bt2:make-lock :name "lisp-mcp state") :reader state-lock))
+  (:documentation "State of one lisp-mcp server or agent tool source: the root, image connections, channels, stored outputs, jobs and tool visibility."))
 
 (defvar *state* nil "The LISP-MCP-STATE of the running server.")
 

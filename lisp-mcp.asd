@@ -4,7 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.4.0")
+               (:version "lisp-source-protocol" "0.4.1")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                (:version "repl-protocol" "0.5.0")
                ;; image spawn (project-image-command) and the wire symbols
@@ -60,7 +60,7 @@
   :license "MIT"
   ;; the static layer only: no MCP, Swank or HTTP, so a CI step loads little
   :depends-on ("alexandria"
-               (:version "lisp-source-protocol" "0.4.0")
+               (:version "lisp-source-protocol" "0.4.1")
                (:version "diff-protocol" "0.4.0")
                (:version "cl-stack-pathlib" "0.10.3")
                (:version "json-protocol" "0.2.0")

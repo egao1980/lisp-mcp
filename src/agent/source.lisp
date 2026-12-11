@@ -62,7 +62,9 @@ queued. It must not block and must not call this source's image tools.")
   (:documentation "lisp-mcp's source, edit, output, repl, debug, inspect and
 job tools as an ai-agent-protocol tool source."))
 
-(defun lisp-tools-p (x) (typep x 'lisp-tools))
+(defun lisp-tools-p (x)
+  "True if X is a LISP-TOOLS tool source."
+  (typep x 'lisp-tools))
 
 ;;; Catalog
 
