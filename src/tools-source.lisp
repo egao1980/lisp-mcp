@@ -85,22 +85,31 @@ a typo away from it (edit distance up to a third of its length, at most 3)."
                          (<= (edit-distance name other) (min 3 (floor (length name) 3))))))
                  (src:outline parsed)))
 
-(defun locator-miss-hint (parsed locator)
+(defun locator-miss-hint (parsed locator &optional condition)
   "What to try after LOCATOR (parsed form) found nothing in PARSED, so the
-next call can succeed without another read."
+next call can succeed without another read. CONDITION, a LOCATOR-NOT-FOUND,
+names the selector step that failed and its close matches."
   (let ((text (src:parsed-source-text parsed)))
-    (flet ((entry-line (e)
-             (let ((node (src:outline-entry-node e)))
-               (format nil "\"~(~A~) ~(~A~)\"  ~A, line ~D" (src:outline-entry-kind e) (src:outline-entry-name e)
-                       (located-string node) (src:offset-line-column text (src:node-start node))))))
+    (flet ((node-line (node)
+             (format nil "~A, line ~D" (located-string node) (src:offset-line-column text (src:node-start node)))))
       (case (first locator)
         (:definition
          (let ((near (near-definitions parsed (third locator)))
                (all (src:outline parsed)))
-           (cond (near (format nil "Close matches:~{~%  ~A~}" (mapcar #'entry-line (subseq near 0 (min 10 (length near))))))
-                 (all (format nil "No definition named like that. The file defines ~D form~:P, e.g.:~{~%  ~A~}"
-                              (length all) (mapcar #'entry-line (subseq all 0 (min 10 (length all))))))
-                 (t "The file has no definitions."))))
+           (flet ((entry-lines (entries)
+                    (mapcar (lambda (e) (node-line (src:outline-entry-node e)))
+                            (subseq entries 0 (min 10 (length entries))))))
+             (cond (near (format nil "Close matches:~{~%  ~A~}" (entry-lines near)))
+                   (all (format nil "No definition named like that. The file defines ~D form~:P, e.g.:~{~%  ~A~}"
+                                (length all) (entry-lines all)))
+                   (t "The file has no definitions.")))))
+        (:select
+         (let ((step (and condition (src:locator-not-found-step condition)))
+               (close (and condition (src:locator-not-found-close condition))))
+           (format nil "~@[Step ~A found nothing. ~]~:[source-outline shows the file's forms.~;Close matches:~:*~{~%  ~A~}~]"
+                   (and step (format nil "~D (~A)" step (getf (cddr (nth step locator)) :text)))
+                   (mapcar #'node-line close))))
+        (:either (locator-miss-hint parsed (third locator) condition))
         (:path (format nil "The file has ~D top-level form~:P (path:0 to path:~D); source-outline shows their paths."
                        (length (src:parsed-source-forms parsed)) (1- (length (src:parsed-source-forms parsed)))))
         (:line (format nil "The file has ~D line~:P." (src:line-count text)))
@@ -109,20 +118,38 @@ next call can succeed without another read."
         (:hash "No top-level form has that hash; the file may have changed. source-outline gives current paths.")
         (t "source-outline lists the file's forms.")))))
 
+(defun ensure-project-indentation ()
+  "Learn the project's &body macros (roles, wrappers) unless done since the
+last file change: selectors, definition locators and outlines use them."
+  (let ((cache (state-cache)))
+    (unless (eql (cache-indentation-generation cache) (cache-generation cache))
+      (prepare-indentation (project-sources :progress-message "Reading")))))
+
+(defun call-with-locator (parsed locator function)
+  "Call FUNCTION with LOCATOR (a string) parsed; its locator conditions become
+BAD-ARGUMENTs that list close matches or candidates with their selectors. A
+selector learns the project's &body macros first (roles)."
+  (let ((parsed-locator (parse-locator locator)))
+    (when (member (first parsed-locator) '(:select :either :definition))
+      (ensure-project-indentation))
+    (handler-bind ((src:locator-not-found
+                     (lambda (c)
+                       (error 'bad-argument
+                              :message (format nil "No form matches locator ~S. ~A" locator
+                                               (locator-miss-hint parsed (src:locator-error-locator c) c)))))
+                   (src:ambiguous-locator
+                     (lambda (c)
+                       (error 'bad-argument
+                              :message (format nil "Locator ~S matches ~D forms; add [n] or ~~L<line>, or use one of:~{~%  ~A~}"
+                                               locator
+                                               (length (src:ambiguous-locator-candidates c))
+                                               (mapcar #'located-string (src:ambiguous-locator-candidates c)))))))
+      (funcall function parsed-locator))))
+
 (defun locate-in (parsed locator)
-  (handler-bind ((src:locator-not-found
-                   (lambda (c)
-                     (error 'bad-argument
-                            :message (format nil "No form matches locator ~S. ~A" locator
-                                             (locator-miss-hint parsed (src:locator-error-locator c))))))
-                 (src:ambiguous-locator
-                   (lambda (c)
-                     (error 'bad-argument
-                            :message (format nil "Locator ~S matches ~D forms; use one of:~{~%  ~A~}"
-                                             (src:locator-error-locator c)
-                                             (length (src:ambiguous-locator-candidates c))
-                                             (mapcar #'located-string (src:ambiguous-locator-candidates c)))))))
-    (src:locate parsed (parse-locator locator))))
+  "The node LOCATOR (a string) names in PARSED; a miss or an ambiguity is a
+BAD-ARGUMENT that lists what to use instead."
+  (call-with-locator parsed locator (lambda (parsed-locator) (src:locate parsed parsed-locator))))
 
 (defun project-sources (&key (progress-message "Reading"))
   "Parsed sources of every project file. One that vanished since the listing
@@ -204,6 +231,7 @@ used, so nothing is interned."
     (args :description "Definitions in a file: kind, name, lambda list, line, path. live=true marks loaded ones.")
     (input-schema +path+ +live+ +live-connection+)
   (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
+    (ensure-project-indentation)
     (let ((conn (live-connection args)))
       (cond (conn
              (let ((entries (src:outline parsed)))
@@ -288,7 +316,7 @@ used, so nothing is interned."
                      for node = (src:outline-entry-node entry)
                      do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
                                 (position-string ps (src:node-start node))
-                                (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-string node))))
+                                (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-and-selector node (src:outline-entry-kind entry) (src:outline-entry-name entry)))))
              (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length sources)))
          (skipped-note skipped)
          (live-section args "definitions"
@@ -306,8 +334,14 @@ used, so nothing is interned."
          (with-text (s)
            (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
            (loop for (ps . node) in refs
-                 do (format s "  ~A:~A ~A~%" (relative-name (src:parsed-source-path ps))
-                            (position-string ps (src:node-start node)) (src:node-text node))))
+                 do (format s "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
+                            (position-string ps (src:node-start node)) (src:node-text node)
+                            ;; an operator: the call's selector
+                            (quoted-selector (let ((parent (src:node-parent node)))
+                                               (if (and parent (eq (src:node-kind parent) :list)
+                                                        (eq node (first (src:node-forms parent))))
+                                                   parent
+                                                   node))))))
          (skipped-note skipped)
          (live-section args "who-calls"
                        (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))

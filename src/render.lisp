@@ -15,9 +15,23 @@
       (format nil "comment:~D" (src:offset-line-column (src:node-source node) (src:node-start node)))
       (format nil "path:~{~D~^.~}" (src:node-path node))))
 
+(defun quoted-selector (node)
+  "NODE's selector in double quotes (as parse-locator takes it back), or NIL."
+  (let ((selector (src:node-selector node)))
+    (and selector (format nil "\"~A\"" selector))))
+
 (defun located-string (node)
-  "PATH-STRING of NODE, plus the #+/#- prefix it sits under, if any."
-  (format nil "~A~@[  under ~A~]" (path-string node) (src:feature-prefix node)))
+  "NODE's selector, PATH-STRING and the #+/#- prefix it sits under, if any."
+  (format nil "~@[~A  ~]~A~@[  under ~A~]" (quoted-selector node) (path-string node) (src:feature-prefix node)))
+
+(defun path-and-selector (node kind name)
+  "PATH-STRING of NODE, then its selector unless that is just KIND or \"KIND NAME\"."
+  (let ((selector (src:node-selector node)))
+    (format nil "~A~@[ \"~A\"~]" (path-string node)
+            (and selector
+                 (not (string-equal selector kind))
+                 (not (string-equal selector (format nil "~A ~A" kind name)))
+                 selector))))
 
 (defun render-diagnostics (parsed name &key (lint '()))
   (with-text (s)
@@ -69,7 +83,7 @@ comment blocks are listed where they are, with their comment:L locator."
                    (format s "  ~5@A  ~@[~A ~]~A ~A~@[ ~A~]  [~A]~@[ ~S~]~@[ ~A~]~%"
                            line (src:feature-prefix node)
                            (src:outline-entry-kind e) (string-downcase (src:outline-entry-name e))
-                           (src:outline-entry-lambda-list e) (path-string node)
+                           (src:outline-entry-lambda-list e) (path-and-selector node (src:outline-entry-kind e) (src:outline-entry-name e))
                            (let ((doc (src:outline-entry-docstring e)))
                              (and doc (subseq doc 0 (min 70 (or (position #\Newline doc) (length doc))))))
                            (and marks (case mark ((t) "[image: defined]") ((nil) "[image: not loaded]") (t nil)))))))))

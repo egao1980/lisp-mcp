@@ -1,10 +1,10 @@
 (defsystem "lisp-mcp"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.2.12")
+               (:version "lisp-source-protocol" "0.3.0")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                (:version "repl-protocol" "0.5.0")
                ;; image spawn (project-image-command) and the wire symbols
@@ -55,6 +55,7 @@
   :serial t
   :components ((:file "package")
                (:file "source-tools-test")
+               (:file "selector-tools-test")
                (:file "resource-test")
                (:file "transport-test")
                (:file "output-test")
@@ -67,7 +68,7 @@
                (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.10.0"
+  :version "0.11.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"

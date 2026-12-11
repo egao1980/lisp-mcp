@@ -51,7 +51,7 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
@@ -72,12 +72,12 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 | op | fields |
 |----|--------|
 | `replace` | `locator`, `code` |
-| `insert` | `locator`, `code`, `where` (`after` by default, or `before`) |
+| `insert` | `locator`, `code`, `where` (`after` by default, `before`, or `first` / `last` inside the target) |
 | `delete` | `locator` |
 | `wrap` | `locator`, `head` (e.g. `"when (ready-p)"`; empty gives `(FORM)`) |
 | `splice`, `raise`, `transpose` | `locator` |
 | `slurp`, `barf` | `locator`, `direction` (`forward` by default, or `backward`) |
-| `move` | `locator`, `target_locator`, optional `target_path`, `where`, `target_expected_hash` |
+| `move` | `locator`, `target_locator`, optional `target_path`, `where` (also `first` / `last`), `target_expected_hash` |
 | `repair` | `index` of the imbalance from `source-check` (default 0; no locator) |
 | `rename-symbol` | `symbol`, `new_name`; the item's own `path` limits it to that file, else every file where it resolves |
 | `add-export` | `package`, `symbol` |
@@ -95,6 +95,10 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 - `expected_hash` is checked once per file, against the file before the call.
 - The result has one line per item and one line per file with its new hash. `dry_run` shows one combined diff per file. `compile: true` compiles the changed top-level forms after the writes.
 - Each file is written atomically. Across files the call is not transactional: every file is checked against the disk first, but a disk failure between two writes leaves the files written so far.
+
+**Locators and selectors (0.11.0).** Besides `defun foo`, `defmethod m (c t)`, `path:0.2.1`, `line:12[:col]`, `offset:N`, `hash:H` and `comment:N[-M]`, a locator may be a selector (lisp-source-protocol 0.3.0): steps joined by `/` (child) or `//` (any depth; a leading `//` means anywhere in the file). A step is a head (`let`, `*` for any form), a definition (`defun foo`, `defmethod area (circle)`), a list by its head (`(x …)`; it also looks into a bindings or slot list), a keyword (`:depends-on`: the value after it), a string (`"x"`) or a role (`@body`, `@args`, `@doc`, `@decls`). Predicates `[n]`, `[last]`, `[-n]`; `~L120` picks, of several matches, the one nearest line 120. Examples: `defun foo//setf[2]`, `//defun upgrade-asdf` (a definition inside a wrapper macro), `defsystem "x"/:depends-on`, `defun f/@body[1]` (the first form after the docstring and declarations). A miss names the step that found nothing and lists close matches; an ambiguity lists the candidates. Both print each node's selector in double quotes next to its `path:`, as do `source-outline` (when it differs from `kind name`), `source-find-definitions`, `source-find-references` (the call's selector for an operator) and the edit result line (`= "selector"` when the locator was something else). A line copied from a result (`"defun foo//setf[2]"  path:3.4.3`) works as a locator.
+
+**`where` first / last.** On a role target without an index (`defun f/@body`), `first` inserts before the first body form, `last` after the last; with no body forms, right after the docstring, declarations or lambda list. `@args` and a `defclass` `@body` are the list itself. Any other target must be a list: `first` goes right after its head (before the second element), `last` after the last element, and an empty list takes the code inside. `move` takes the same, except into an empty list.
 
 **Breaking change in 0.10.0.** `edit-replace`, `edit-insert`, `edit-delete`, `edit-structure`, `edit-rename-symbol`, `edit-add-export` and `edit-new-file` are gone, with no aliases: call `edit` with one item per operation, `op` set to the old tool's name without `edit-` (or the old `edit-structure` op), and the same other arguments. The `code` preset's `tools/list` fell from 5.3 KB to 3.3 KB; the op table and locator syntax are in the server instructions once.
 

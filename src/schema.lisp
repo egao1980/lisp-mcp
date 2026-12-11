@@ -82,6 +82,28 @@ spelling; absent or null gives DEFAULT."
 
 ;;; Locators
 
+(defun definition-locator (s string)
+  "(:definition op name [specializers]) from S, \"op name [(specializers)]\"."
+  (let* ((space (position #\Space s))
+         (op (and space (subseq s 0 space)))
+         (rest (and space (string-trim " " (subseq s space))))
+         (paren (and rest (position #\( rest)))
+         (name (and rest (string-trim " " (if paren (subseq rest 0 paren) rest)))))
+    (unless (and op (plusp (length rest)))
+      (error 'bad-argument
+             :message (format nil "Bad locator ~S: use e.g. \"defun foo\", \"defun foo//let[2]\", \"path:0.2\", \"line:12\"" string)))
+    ;; one name after the operator: "defun foo  path:5 L12" is two locators
+    (when (and (find-if (lambda (c) (member c '(#\Space #\Tab))) name)
+               (not (char= (char name 0) #\|)))
+      (error 'bad-argument
+             :message (format nil "Bad locator ~S: give one locator, e.g. \"~A ~A\"~@[ or \"~A\"~]"
+                              string op (subseq name 0 (position #\Space name))
+                              (find-if (lambda (w) (alexandria:starts-with-subseq "path:" w))
+                                       (uiop:split-string name :separator " ")))))
+    (if paren
+        (list :definition op name (subseq rest paren))
+        (list :definition op rest))))
+
 (defun parse-locator (string)
   "Locator syntax (documented once, in the server instructions):
   defun foo | defmethod print-object (my-class t) | defclass bar  → by definition
@@ -91,12 +113,18 @@ spelling; absent or null gives DEFAULT."
   offset:120   → innermost form containing character offset
   hash:abcd…   → top-level form whose text hash matches
   comment:12 | comment:12-14  → the comment block starting on line 12 (to 14)
-A locator in double quotes at the start (as a missed locator's close matches
-print it: \"defun foo\"  path:3, line 12) is read without the rest."
+  defun foo//let[2] | //defun x | let/@body[1]~L40  → a selector (0.11.0,
+                          lisp-source-protocol's PARSE-SELECTOR)
+A locator in double quotes (as results print it: \"defun foo\"  path:3, line
+12) is read without the quotes and the rest."
   (let* ((s (string-trim " " string))
          (colon (position #\: s)))
-    (when (and (plusp (length s)) (char= (char s 0) #\"))
-      (let ((close (position #\" s :start 1)))
+    (when (and (> (length s) 2) (char= (char s 0) #\"))
+      (let ((close (or (search "\"  " s)
+                       (and (char= (char s (1- (length s))) #\")
+                            ;; \"x\" alone is a string step
+                            (find-if (lambda (c) (member c '(#\Space #\/))) s)
+                            (1- (length s))))))
         (when (and close (> close 1))
           (return-from parse-locator (parse-locator (subseq s 1 close))))))
     (flet ((ints (text sep example)
@@ -107,7 +135,11 @@ print it: \"defun foo\"  path:3, line 12) is read without the rest."
                            (error 'bad-argument
                                   :message (format nil "Bad locator ~S: write it as ~A, with nothing after it"
                                                    string example))))
-                     (uiop:split-string text :separator sep))))
+                     (uiop:split-string text :separator sep)))
+           (selector ()
+             (handler-case (src:parse-selector s)
+               (src:bad-selector (e)
+                 (error 'bad-argument :message (format nil "~A~%" e))))))
       (cond ((and colon (string-equal (subseq s 0 colon) "path"))
              (cons :path (ints (subseq s (1+ colon)) "." "\"path:7\" or \"path:0.2.1\"")))
             ((and colon (string-equal (subseq s 0 colon) "line"))
@@ -126,24 +158,15 @@ print it: \"defun foo\"  path:3, line 12) is read without the rest."
                (when more
                  (error 'bad-argument :message (format nil "Bad locator ~S: write it as \"comment:12\" or \"comment:12-14\"" string)))
                (list* :comment line (and last (list last)))))
-            (t
-             (let* ((space (position #\Space s))
-                    (op (and space (subseq s 0 space)))
-                    (rest (and space (string-trim " " (subseq s space))))
-                    (paren (and rest (position #\( rest)))
-                    (name (and rest (string-trim " " (if paren (subseq rest 0 paren) rest)))))
-               (unless (and op (plusp (length rest)))
-                 (error 'bad-argument
-                        :message (format nil "Bad locator ~S: use e.g. \"defun foo\", \"path:0.2\", \"line:12\", \"comment:12\"" string)))
-               ;; one name after the operator: "defun foo  path:5 L12" is two locators
-               (when (and (find-if (lambda (c) (member c '(#\Space #\Tab))) name)
-                          (not (char= (char name 0) #\|)))
-                 (error 'bad-argument
-                        :message (format nil "Bad locator ~S: give one locator, e.g. \"~A ~A\"~@[ or \"~A\"~]"
-                                         string op (subseq name 0 (position #\Space name))
-                                         (find-if (lambda (w) (alexandria:starts-with-subseq "path:" w))
-                                                  (uiop:split-string name :separator " ")))))
-               (if paren
-                   (list :definition op name (subseq rest paren))
-                   (list :definition op rest))))))))
+            ((or (zerop (length s))
+                 (find-if (lambda (c) (find c "[@~")) s)
+                 (search "//" s)
+                 (find (char s 0) "*(:\"/")
+                 (not (find #\Space s)))
+             (selector))
+            ((find #\/ s)
+             ;; defun foo/let, or an old name with a slash: defun a/b
+             (let ((old (handler-case (definition-locator s string) (bad-argument () nil))))
+               (if old (list :either old (selector)) (selector))))
+            (t (definition-locator s string))))))
 

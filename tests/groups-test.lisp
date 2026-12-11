@@ -52,7 +52,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (not (search "repl://" instructions)))
     (ok (member "lisp-source:///{+path}" templates :test #'string=))
     (ok (not (find-if (lambda (u) (alexandria:starts-with-subseq "repl://" u)) templates)))
-    ;; 0.5.0: 5344; 0.10.0 (one edit tool): 5343 → 3332
+    ;; 0.5.0: 5344; 0.10.0 (one edit tool): 5343 → 3332; 0.11.0: 3318
     (ok (< bytes 3400) (format nil "code catalog ~D bytes" bytes))))
 
 (deftest code-preset-drops-image-arguments
@@ -114,7 +114,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
     ;; 0.8.0: +150 for the runtimes and `context`
     ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
-    (ok (<= (length instructions) 2350) (format nil "instructions ~D chars" (length instructions)))
+    ;; 0.11.0: 2316 → 2549, selectors and where first/last
+    (ok (<= (length instructions) 2560) (format nil "instructions ~D chars" (length instructions)))
     (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
                     "python" "context is package" "rename-symbol (symbol, new_name"))
       (ok (search part instructions) part))))
