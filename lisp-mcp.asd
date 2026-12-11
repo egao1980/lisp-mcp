@@ -90,8 +90,8 @@
                (:file "groups-test")
                (:file "check-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
   :version "0.14.0"
@@ -135,5 +135,5 @@
                ;; 0.8.0
                (:file "runtimes-test"))
   :perform (test-op (o c)
-             (unless (symbol-call :rove :run c)
-               (error "tests failed for ~A" (component-name c)))))
+                    (unless (symbol-call :rove :run c)
+                      (error "tests failed for ~A" (component-name c)))))

@@ -117,19 +117,19 @@ LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
       (process-backend-uiop:use-uiop-process-backend)
       (let ((source
               (make-instance 'lisp-tools
-                     :root (lm:state-root state)
-                     :groups (lm::state-tool-groups state)
-                     :names (remove-if-not (lambda (name)
-                                             (and (or (eq tools :all) (member name tools :test #'equal))
-                                                  (or (eq mode :full) (%observe-kind-p name))))
-                                           catalog)
-                     :mode mode
-                     :observe-allow observe-allow
-                     :needs-approval needs-approval
-                     :package package
-                     :image-events image-events
-                     :on-image-event on-image-event
-                     :state state)))
+                             :root (lm:state-root state)
+                             :groups (lm::state-tool-groups state)
+                             :names (remove-if-not (lambda (name)
+                                                     (and (or (eq tools :all) (member name tools :test #'equal))
+                                                          (or (eq mode :full) (%observe-kind-p name))))
+                                                   catalog)
+                             :mode mode
+                             :observe-allow observe-allow
+                             :needs-approval needs-approval
+                             :package package
+                             :image-events image-events
+                             :on-image-event on-image-event
+                             :state state)))
         (when image-events (%install-image-hooks source))
         source))))
 

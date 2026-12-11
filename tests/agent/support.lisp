@@ -74,8 +74,8 @@ exiting holds a file in it, so retry for SECONDS."
   "TOOLS: a LISP-TOOLS over a fresh ROOT holding FILES ((name text) …), made
 with KEYS and closed afterwards."
   `(call-with-tools (list ,@keys) ,files (lambda (,tools ,root)
-                                          (declare (ignorable ,root))
-                                          ,@body)))
+                                           (declare (ignorable ,root))
+                                           ,@body)))
 
 (defun tool (tools name &rest kv)
   "CALL-LISP-TOOL with the arguments as a JSON object string."
