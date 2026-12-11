@@ -200,6 +200,44 @@ Output from other threads of a spawned image goes to the image's own log, not to
 
 **Connection info (0.12.0).** `(lisp-tools-connection-info tools &optional connection)` gives what a connection says about itself as a plist, with no text to parse: `:name`, `:language` (`:common-lisp`, `:python`, …), `:implementation`, `:version`, `:pid`, `:context`, `:capabilities`, `:spawned`. No such connection → NIL; a closed one is `(:name n :closed t)`, a stopped image `(:name n :spawned t :stopped t)` ([#46](https://github.com/egao1980/lisp-mcp/issues/46)).
 
+## lisp-check: lint and format from the shell (lisp-mcp/check, 0.13.0)
+
+`source-check` and the edit tool's re-indenter as a command for the shell and CI. The system `lisp-mcp/check` loads only the static layer (lisp-source-protocol, no MCP, Swank or HTTP).
+
+```bash
+lisp-check check  [--rules R,R|none] [--json] PATH...
+lisp-check format [--check | --write] [--diff] [--json] PATH...
+```
+
+- PATH is a file or a directory: its `.lisp` and `.asd` files, hidden directories, `.cl-repository` and `.qlot` skipped.
+- `check`: reader errors, paren imbalances and the lint rules (`unused-variable`, `missing-in-package`, `undefined-export`, `missing-docstring`, `asd-missing-component`; all by default). Lint sees the packages of every file given. One line per finding, `file:line:column: severity: message [rule]`; `--json` gives `{"files": N, "findings": [{"file", "line", "column", "severity", "rule", "message"}]}`.
+- `format`: re-indents every top-level form as the edit tool does (standard table plus the macros the files define). `--check` (the default) lists files that would change, `--diff` shows how, `--write` saves them. Comments and the text between forms are kept; a file with reader problems is skipped. Formatting is idempotent.
+- Exit status: 0 clean, 1 findings / unformatted or skipped files, 2 bad command line.
+
+Run it with `roswell/lisp-check.ros`, or from any image: `(lisp-mcp/check:run '("check" "src/"))` returns the exit status, `lisp-mcp/check:main` exits with it.
+
+**CI step.** In a project CI (the canned workflows' `cl-repo` call, [cl-repository](https://github.com/egao1980/cl-repository)):
+
+```yaml
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
+      - name: lisp-check
+        shell: bash
+        run: |
+          cl_repo() {
+            CL_REPOSITORY_CLIENT_DIR="$CL_REPOSITORY_DEST" \
+              ros +Q -- "${CL_REPOSITORY_CLIENT_DIR%/}/roswell/cl-repo.ros" "$@"
+          }
+          cl_repo install lisp-mcp
+          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+            -e '(lisp-mcp/check:main :args (list "check" "src/"))'
+          cl_repo ros -e '(asdf:load-system "lisp-mcp/check")' \
+            -e '(lisp-mcp/check:main :args (list "format" "--diff" "src/"))'
+```
+
 ## Test
 
 ```bash
