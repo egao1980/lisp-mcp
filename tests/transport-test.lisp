@@ -34,7 +34,7 @@
                    (gethash "version" (gethash "serverInfo" (gethash "result" (funcall by-id 1)))))
             "serverInfo reports the system's version")
         (let ((tools (gethash "tools" (gethash "result" (funcall by-id 2)))))
-          (ok (>= (length tools) 50))
+          (ok (>= (length tools) 16) "0.14.0: no connection, so the 16 tools that need none")
           (ok (find "edit" tools :key (lambda (h) (gethash "name" h)) :test #'equal)))
         (ok (search "references to DEMO:FROB"
                     (gethash "text" (elt (gethash "content" (gethash "result" (funcall by-id 3))) 0))))
@@ -69,7 +69,7 @@
     (let ((app (mcp-backend-streamable-http:make-mcp-app *server*)))
       (multiple-value-bind (messages status) (http-call app 1 "tools/list" (mcp:json-object))
         (ok (eql 200 status))
-        (ok (>= (length (gethash "tools" (gethash "result" (first messages)))) 50)))
+        (ok (>= (length (gethash "tools" (gethash "result" (first messages)))) 16)))
       (let ((messages (http-call app 2 "tools/call"
                                  (mcp:json-object "name" "source-outline"
                                                   "arguments" (mcp:json-object "path" "src/demo.lisp"))

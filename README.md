@@ -51,7 +51,7 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (`--tool-list all`, or with a Lisp image connected; with no connection only the tools that need none are listed, see [Which tools are listed](#which-tools-are-listed-0140)) (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
@@ -157,7 +157,21 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 
   `inspect` with code, `repl-eval` and the other code tools run code by design and are write tools. A caller that treats read tools as safe (an observe mode, auto-approval) should keep that in mind for sessions that are not Lisp.
 - **`repl-connect` to a page needs the full `ws://` URL.** Host and port alone are not enough for the inspector.
-- **No per-connection tool list yet.** Every image tool is listed whatever is connected. Hiding tools by capability is a rules problem for `logic-protocol` / `policy-protocol` ([#43](https://github.com/egao1980/lisp-mcp/issues/43)).
+- **Tool list by connection (0.14.0).** See below.
+
+## Which tools are listed (0.14.0)
+
+`tools/list` shows a tool when some live connection can run it ([#43](https://github.com/egao1980/lisp-mcp/issues/43)).
+
+- **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`.
+- **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool). Two connections with half each do not count.
+- **No connection:** the 16 tools that need none: `source-*`, `edit`, `output-read`, `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `job-*`.
+- **Changes.** `repl-spawn`, `repl-connect` and `repl-disconnect` update the facts. When the listed tools change, the server sends `notifications/tools/list_changed` (the `tools.listChanged` capability is declared).
+- **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`).
+- **A hidden tool can still be called** (clients cache lists). It answers as before: the capability error, or "No live image".
+- **`--tool-list MODE`** (or `LISP_MCP_TOOL_LIST`): `live` (the default), `all-until-connected` (every tool until the first connection, then as `live`), `all` (every tool always, as before 0.14.0, for a client that ignores `list_changed`). `make-lisp-mcp-server` and `make-lisp-tools` take `:tool-list`.
+- **The agent tool source** (`lisp-mcp/agent`) lists the same way: `list-agent-tools` gives the tools `tools/list` would show, at each step; `tool-executable-p` still covers every offered tool.
+- **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
 
 ## Resources and notifications
 

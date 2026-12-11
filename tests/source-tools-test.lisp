@@ -13,12 +13,14 @@
 ")
 
 (deftest catalog-has-annotated-tools
-  (with-project (root)
-    (let ((tools (mcp:list-tools *server*)))
-      (ok (>= (length tools) 40))
-      (ok (find "edit" tools :key #'mcp:mcp-tool-name :test #'string=))
-      (let ((read (find "source-read" tools :key #'mcp:mcp-tool-name :test #'string=)))
-        (ok (eq t (gethash "readOnlyHint" (mcp:mcp-tool-annotations read))))))))
+  ;; 0.14.0: the whole catalog, not what a server with no connection lists
+  (let ((lisp-mcp::*tool-list* :all))
+    (with-project (root)
+      (let ((tools (mcp:list-tools *server*)))
+        (ok (>= (length tools) 40))
+        (ok (find "edit" tools :key #'mcp:mcp-tool-name :test #'string=))
+        (let ((read (find "source-read" tools :key #'mcp:mcp-tool-name :test #'string=)))
+          (ok (eq t (gethash "readOnlyHint" (mcp:mcp-tool-annotations read)))))))))
 
 (deftest outline-read-check
   (with-project (root)

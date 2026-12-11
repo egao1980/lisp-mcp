@@ -203,16 +203,22 @@ root: a Lisp image (SPAWN-IMAGE-FOR-ROOT), or another runtime's interpreter
       (add-connection name c)
       (render-connection name c))))
 
-(define-tool "repl-list" (args :description "Live connections: language, version, context, capabilities; the default one is marked *.") (input-schema)
-  (with-text (s)
-    (let ((default (state-default-connection *state*)))
-      (if (zerop (hash-table-count (state-connections *state*)))
-          (format s "No connections. Use repl-spawn or repl-connect.~%")
-          (maphash (lambda (name c)
-                     (format s "~:[ ~;*~]~A" (equal name default)
-                             (if (repl:repl-connected-p c) (render-connection name c)
-                                 (format nil "~A: closed~%" name))))
-                   (state-connections *state*))))))
+(define-tool "repl-list" (args :description "Live connections: language, version, context, capabilities; the default one is marked *. tool: why it is hidden.")
+    (input-schema '("tool" "string" nil))
+  (alexandria:if-let ((tool (arg-string args "tool")))
+    ;; 0.14.0 (#43): the visibility program's proof, in words
+    (tool-visibility-text tool)
+    (with-text (s)
+      (let ((default (state-default-connection *state*)))
+        (if (zerop (hash-table-count (state-connections *state*)))
+            (format s "No connections. Use repl-spawn or repl-connect.~%")
+            (maphash (lambda (name c)
+                       (format s "~:[ ~;*~]~A" (equal name default)
+                               (if (repl:repl-connected-p c) (render-connection name c)
+                                   (format nil "~A: closed~%" name))))
+                     (state-connections *state*))))
+      (alexandria:when-let ((hidden (hidden-tool-names)))
+        (format s "Hidden until a connection can run them: ~{~A~^, ~}.~%" hidden)))))
 
 (defvar *image-exit-timeout* 10
   "Seconds a kill (repl-disconnect kill=true, CLOSE-LISP-TOOLS) waits for a
@@ -245,7 +251,7 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-eval"
     (args :description "Evaluate code in the session: values and output, or the debugger state."
-          :kind :write)
+          :kind :write :needs (repl:repl-eval))
     (input-schema +code+ +package+ +context+ +connection+
                   '("channel" "string" "Slynk channel (repl-channel-open)"))
   (let ((channel (arg-string args "channel")))
@@ -258,7 +264,7 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-channel-open"
     (args :description "Open a Slynk REPL (own thread, package, #v history) for repl-eval's channel."
-          :kind :write)
+          :kind :write :needs (:channels))
     (input-schema +connection+ '("package" "string" nil) '("name" "string" nil))
   (let* ((c (conn args))
          ;; a connection without channels (Swank, other runtimes) refuses here:
@@ -270,7 +276,7 @@ attached image keeps running. → CONN"
       (setf (gethash name (state-channels *state*)) channel))
     (format nil "Channel ~A open (package ~A)~%" name (repl:repl-channel-package channel))))
 
-(define-tool "repl-channel-close" (args :description "Close a channel opened with repl-channel-open." :kind :write)
+(define-tool "repl-channel-close" (args :description "Close a channel opened with repl-channel-open." :kind :write :needs (:channels))
     (input-schema '("channel" "string" nil :required t))
   (let* ((name (require-arg args "channel"))
          (channel (find-channel name)))
@@ -279,7 +285,7 @@ attached image keeps running. → CONN"
       (remhash name (state-channels *state*)))
     (format nil "Closed ~A~%" name)))
 
-(define-tool "repl-channel-list" (args :description "Open channels and their packages.") (input-schema)
+(define-tool "repl-channel-list" (args :description "Open channels and their packages." :needs (:channels)) (input-schema)
   (with-text (s)
     (if (zerop (hash-table-count (state-channels *state*)))
         (format s "No channels~%")
@@ -290,7 +296,7 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-compile"
     (args :description "Compile a form (locator) or the whole file (then loaded); notes map to file positions."
-          :kind :write)
+          :kind :write :needs (repl:repl-compile-file))
     (input-schema +path+ '("locator" "string" "Form locator; omit for the whole file") +connection+)
   (let ((c (conn args))
         (locator (arg-string args "locator")))
@@ -321,7 +327,7 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-load-system"
     (args :description "asdf:load-system in the image; other runtimes: import a module or load a script (name or path)."
-          :kind :write)
+          :kind :write :needs (repl:repl-load-system))
     (input-schema '("system" "string" nil :required t) +connection+)
   (let ((repl:*repl-timeout* (or (arg-int args "timeout") 300))
         (system (require-arg args "system")))
@@ -330,7 +336,7 @@ attached image keeps running. → CONN"
       (progress 1 1 "Loaded ~A" system))))
 
 (define-tool "repl-run-tests"
-    (args :description "asdf:test-system in the image (Lisp only)." :kind :write)
+    (args :description "asdf:test-system in the image (Lisp only)." :kind :write :needs (repl:repl-eval) :lisp-only t)
     (input-schema '("system" "string" nil :required t) +connection+)
   (let ((system (require-arg args "system"))
         (c (conn args)))
@@ -341,45 +347,45 @@ attached image keeps running. → CONN"
                         :quiet t)
       (progress 1 1 "Tested ~A" system))))
 
-(define-tool "repl-interrupt" (args :description "Interrupt the running evaluation (it enters the debugger)." :kind :write)
+(define-tool "repl-interrupt" (args :description "Interrupt the running evaluation (it enters the debugger)." :kind :write :needs (repl:repl-interrupt))
     (input-schema +connection+)
   (repl:repl-interrupt (conn args))
   (format nil "Interrupt sent; the pending repl-eval returns the debugger state (or an aborted result).~%"))
 
-(define-tool "repl-output" (args :description "Image output outside eval results (other threads); clears it.")
+(define-tool "repl-output" (args :description "Image output outside eval results (other threads); clears it." :needs (repl:repl-output))
     (input-schema +connection+)
   (let ((text (repl:repl-output (conn args) :clear t)))
     (if (plusp (length text)) text (format nil "(no output)~%"))))
 
 ;;; Introspection
 
-(define-tool "repl-describe" (args :description "DESCRIBE a symbol in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+(define-tool "repl-describe" (args :description "DESCRIBE a symbol in the image." :needs (repl:repl-describe)) (input-schema +symbol+ +package+ +context+ +connection+)
   (princ-to-string (apply #'repl:repl-describe (conn args) (require-arg args "symbol") (context-keys args))))
 
-(define-tool "repl-documentation" (args :description "Documentation string of a symbol in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+(define-tool "repl-documentation" (args :description "Documentation string of a symbol in the image." :needs (repl:repl-documentation)) (input-schema +symbol+ +package+ +context+ +connection+)
   (or (apply #'repl:repl-documentation (conn args) (require-arg args "symbol") (context-keys args))
       "No documentation"))
 
-(define-tool "repl-arglist" (args :description "Lambda list of a function or macro in the image.") (input-schema +symbol+ +package+ +context+ +connection+)
+(define-tool "repl-arglist" (args :description "Lambda list of a function or macro in the image." :needs (repl:repl-arglist)) (input-schema +symbol+ +package+ +context+ +connection+)
   (or (apply #'repl:repl-arglist (conn args) (require-arg args "symbol") (context-keys args))
       "No arglist"))
 
-(define-tool "repl-apropos" (args :description "Symbols matching a pattern in the image.")
+(define-tool "repl-apropos" (args :description "Symbols matching a pattern in the image." :needs (repl:repl-apropos))
     (input-schema '("pattern" "string" nil :required t) +package+ +context+ '("external_only" "boolean" nil) +connection+)
   (format nil "~{~A~%~}" (apply #'repl:repl-apropos (conn args) (require-arg args "pattern")
                                 :external-only (arg-bool args "external_only")
                                 (context-keys args))))
 
-(define-tool "repl-complete" (args :description "Symbol completions for a prefix in the image.")
+(define-tool "repl-complete" (args :description "Symbol completions for a prefix in the image." :needs (repl:repl-completions))
     (input-schema '("prefix" "string" nil :required t) +package+ +context+ +connection+)
   (format nil "~{~A~%~}" (apply #'repl:repl-completions (conn args) (require-arg args "prefix") (context-keys args))))
 
-(define-tool "repl-macroexpand" (args :description "Macroexpand a form in the image (all=true for full expansion).")
+(define-tool "repl-macroexpand" (args :description "Macroexpand a form in the image (all=true for full expansion)." :needs (repl:repl-macroexpand))
     (input-schema +code+ +package+ +context+ '("all" "boolean" nil) +connection+)
   (princ-to-string (apply #'repl:repl-macroexpand (conn args) (require-arg args "code")
                           :all (arg-bool args "all") (context-keys args))))
 
-(define-tool "repl-xref" (args :description "Who calls, references, binds, sets, macroexpands or specializes a symbol (image).")
+(define-tool "repl-xref" (args :description "Who calls, references, binds, sets, macroexpands or specializes a symbol (image)." :needs (repl:repl-xref))
     (input-schema '("type" "string" nil :required t :enum ("calls" "references" "binds" "sets" "macroexpands" "specializes"))
                   +symbol+ +package+ +context+ +connection+)
   (let ((type (find (require-arg args "type") '(:calls :references :binds :sets :macroexpands :specializes)
@@ -387,11 +393,11 @@ attached image keeps running. → CONN"
     (unless type (error 'bad-argument :message "Unknown xref type"))
     (render-xrefs (apply #'repl:repl-xref (conn args) type (require-arg args "symbol") (context-keys args)))))
 
-(define-tool "repl-find-definitions" (args :description "Source locations of a symbol's definitions, from the image.")
+(define-tool "repl-find-definitions" (args :description "Source locations of a symbol's definitions, from the image." :needs (repl:repl-find-definitions))
     (input-schema +symbol+ +package+ +context+ +connection+)
   (render-xrefs (apply #'repl:repl-find-definitions (conn args) (require-arg args "symbol") (context-keys args))))
 
-(define-tool "repl-threads" (args :description "Threads in the image.") (input-schema +connection+)
+(define-tool "repl-threads" (args :description "Threads in the image." :needs (repl:repl-list-threads)) (input-schema +connection+)
   (with-text (s)
     (dolist (th (repl:repl-list-threads (conn args)))
       (format s "~D: ~A [~A] ~A~%" (repl:thread-info-index th) (repl:thread-info-name th)
@@ -399,7 +405,7 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-trace"
     (args :description "Trace a function's calls (none named: all, where the runtime can); on=false stops. Entries come with later results."
-          :kind :write)
+          :kind :write :needs (repl:repl-trace))
     (input-schema '("function" "string" nil) '("on" "boolean" "Default true") +context+ +connection+)
   (let* ((c (conn args))
          (spec (or (arg-string args "function") :all))
@@ -415,18 +421,18 @@ attached image keeps running. → CONN"
 
 ;;; Debugger
 
-(define-tool "debug-state" (args :description "The innermost debugger level, if any.") (input-schema +connection+)
+(define-tool "debug-state" (args :description "The innermost debugger level, if any." :needs (:break-on-error)) (input-schema +connection+)
   (let ((state (repl:repl-debugger-state (conn args))))
     (if state (render-debugger state) (format nil "Not in the debugger~%"))))
 
-(define-tool "debug-backtrace" (args :description "Backtrace frames of the innermost debugger level.")
+(define-tool "debug-backtrace" (args :description "Backtrace frames of the innermost debugger level." :needs (repl:repl-backtrace))
     (input-schema '("start" "integer" "Default 0") '("end" "integer" "Default 40") +connection+)
   (with-text (s)
     (dolist (f (repl:repl-backtrace (conn args) :start (arg-int args "start" 0) :end (arg-int args "end" 40)))
       (format s "~D: ~A~:[~; (restartable)~]~%" (repl:frame-info-index f) (repl:frame-info-description f)
               (repl:frame-info-restartable-p f)))))
 
-(define-tool "debug-frame-locals" (args :description "Local variables of a frame.")
+(define-tool "debug-frame-locals" (args :description "Local variables of a frame." :needs (repl:repl-frame-locals))
     (input-schema '("frame" "integer" nil :required t) +connection+)
   (let* ((c (conn args))
          (locals (repl:repl-frame-locals c (arg-int args "frame"))))
@@ -436,11 +442,11 @@ attached image keeps running. → CONN"
                 do (format s "~D: ~A = ~A~%" i (repl:frame-local-name l) (repl:frame-local-value l))))
         (format nil "No locals~:[~; (compile with (debug 3) for more)~]~%" (lisp-connection-p c)))))
 
-(define-tool "debug-frame-source" (args :description "Source location of a frame.")
+(define-tool "debug-frame-source" (args :description "Source location of a frame." :needs (repl:repl-frame-source))
     (input-schema '("frame" "integer" nil :required t) +connection+)
   (render-location (repl:repl-frame-source (conn args) (arg-int args "frame"))))
 
-(define-tool "debug-eval-in-frame" (args :description "Evaluate code in a frame's lexical environment." :kind :write)
+(define-tool "debug-eval-in-frame" (args :description "Evaluate code in a frame's lexical environment." :kind :write :needs (repl:repl-eval-in-frame))
     (input-schema '("frame" "integer" nil :required t) +code+ +package+ +context+ +connection+)
   (let ((v (apply #'repl:repl-eval-in-frame (conn args) (arg-int args "frame") (require-arg args "code")
                   (context-keys args))))
@@ -451,7 +457,7 @@ attached image keeps running. → CONN"
 
 (define-tool "debug-invoke-restart"
     (args :description "Invoke a restart by index; returns values, abort or a new debugger level."
-          :kind :write)
+          :kind :write :needs (repl:repl-invoke-restart))
     (input-schema '("restart" "integer" nil :required t) +connection+)
   (let* ((conn (conn args))
          (index (arg-int args "restart"))
@@ -472,7 +478,7 @@ attached image keeps running. → CONN"
 
 (define-tool "debug-step"
     (args :description "Step from a frame: into, next or out (code with (debug 3), entered with step)."
-          :kind :write)
+          :kind :write :needs (repl:repl-step))
     (input-schema '("frame" "integer" "Default 0")
                   '("mode" "string" "Default into" :enum ("into" "next" "out")) +connection+)
   (with-trace args
@@ -484,17 +490,17 @@ attached image keeps running. → CONN"
 
 (define-tool "inspect-history"
     (args :description "Inspect #v<entry>:<index> of a channel's history."
-          :kind :write)
+          :kind :write :needs (:channels :inspect))
     (input-schema '("channel" "string" nil :required t) '("entry" "integer" nil :required t)
                   '("index" "integer" "Default 0"))
   (render-inspector (repl:repl-channel-inspect (find-channel (require-arg args "channel"))
                                                (arg-int args "entry") (arg-int args "index" 0))))
 
-(define-tool "debug-return-from-frame" (args :description "Return a value (code) from a frame." :kind :write)
+(define-tool "debug-return-from-frame" (args :description "Return a value (code) from a frame." :kind :write :needs (repl:repl-return-from-frame))
     (input-schema '("frame" "integer" nil :required t) +code+ +connection+)
   (format nil "~A~%" (repl:repl-return-from-frame (conn args) (arg-int args "frame") (require-arg args "code"))))
 
-(define-tool "debug-restart-frame" (args :description "Restart execution of a (restartable) frame." :kind :write)
+(define-tool "debug-restart-frame" (args :description "Restart execution of a (restartable) frame." :kind :write :needs (repl:repl-restart-frame))
     (input-schema '("frame" "integer" nil :required t) +connection+)
   (format nil "~A~%" (repl:repl-restart-frame (conn args) (arg-int args "frame"))))
 
@@ -502,7 +508,7 @@ attached image keeps running. → CONN"
 
 (define-tool "inspect"
     (args :description "Inspect a value: code to evaluate, or a result id from repl-eval."
-          :kind :write)
+          :kind :write :needs (repl:repl-inspect))
     (input-schema '("code" "string" "Expression, or:")
                   '("result" "integer" "repl-eval result id")
                   '("index" "integer" "Value of it (default 0)") +package+ +context+ +connection+)
@@ -514,21 +520,21 @@ attached image keeps running. → CONN"
            ((arg-string args "code") (apply #'repl:repl-inspect c (arg-string args "code") (context-keys args)))
            (t (error 'bad-argument :message "Give code or result"))))))
 
-(define-tool "inspect-part" (args :description "Inspect part n of the current inspector view.")
+(define-tool "inspect-part" (args :description "Inspect part n of the current inspector view." :needs (repl:repl-inspect-part))
     (input-schema '("index" "integer" nil :required t) +connection+)
   (render-inspector (repl:repl-inspect-part (conn args) (arg-int args "index"))))
 
-(define-tool "inspect-action" (args :description "Run action n of the current inspector view." :kind :write)
+(define-tool "inspect-action" (args :description "Run action n of the current inspector view." :kind :write :needs (repl:repl-inspector-action))
     (input-schema '("index" "integer" nil :required t) +connection+)
   (render-inspector (repl:repl-inspector-action (conn args) (arg-int args "index"))))
 
-(define-tool "inspect-back" (args :description "Back to the previous inspector view.") (input-schema +connection+)
+(define-tool "inspect-back" (args :description "Back to the previous inspector view." :needs (repl:repl-inspector-pop)) (input-schema +connection+)
   (let ((v (repl:repl-inspector-pop (conn args))))
     (if v (render-inspector v) (format nil "At the first view~%"))))
 
-(define-tool "inspect-condition" (args :description "Inspect the condition of the innermost debugger level.") (input-schema +connection+)
+(define-tool "inspect-condition" (args :description "Inspect the condition of the innermost debugger level." :needs (repl:repl-inspect-condition)) (input-schema +connection+)
   (render-inspector (repl:repl-inspect-condition (conn args))))
 
-(define-tool "inspect-frame-var" (args :description "Inspect a frame local (var: index from debug-frame-locals).")
+(define-tool "inspect-frame-var" (args :description "Inspect a frame local (var: index from debug-frame-locals)." :needs (repl:repl-inspect-frame-var))
     (input-schema '("frame" "integer" nil :required t) '("var" "integer" nil :required t) +connection+)
   (render-inspector (repl:repl-inspect-frame-var (conn args) (arg-int args "frame") (arg-int args "var"))))

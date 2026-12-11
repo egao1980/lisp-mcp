@@ -84,21 +84,23 @@ job tools as an ai-agent-protocol tool source."))
 (declaim (ftype function %install-image-hooks)) ; events.lisp
 
 (defun make-lisp-tools (&key (root (uiop:getcwd)) groups (tools :all) (mode :full) observe-allow
-                             (needs-approval t) (package "cl-user")
-                             (image-events t) on-image-event)
+                          (needs-approval t) (package "cl-user")
+                          (image-events t) on-image-event tool-list)
   "A LISP-TOOLS rooted at ROOT (a directory that must exist). GROUPS selects
 lisp-mcp tool groups like its --tools (NIL = all, a keyword list, or a comma
 string with presets \"code\" / \"image\" / \"all\"). TOOLS is :ALL (the
 default: every tool of the groups) or a list of names to keep; NIL keeps none.
 MODE is :FULL or :OBSERVE. Unknown groups, tool names or
 modes → ERROR. H4b: IMAGE-EVENTS (default T) turns on IMAGE-EVENTs;
-ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp)."
+ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp).
+TOOL-LIST (0.14.0) is lisp-mcp's --tool-list: which of the tools
+LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
   (check-type mode (member :full :observe))
   (let ((dir (probe-file (uiop:ensure-directory-pathname root))))
     (unless (and dir (uiop:directory-pathname-p dir))
       (error 'lm::bad-argument
              :message (format nil "lisp-tools root ~A is not an existing directory" root)))
-    (let* ((state (lm::make-state :root dir :tool-groups groups)) ; unknown group → BAD-ARGUMENT
+    (let* ((state (lm::make-state :root dir :tool-groups groups :tool-list tool-list)) ; unknown group → BAD-ARGUMENT
            (catalog (%catalog state)))
       (unless (or (eq tools :all) (listp tools))
         (error 'lm::bad-argument
@@ -588,14 +590,19 @@ arguments in place, and the registry's schema must stay as it is."
 
 (defmethod agent:list-agent-tools ((source lisp-tools) &key context)
   "→ LLM-TOOL descriptors with lisp-mcp's names, descriptions and schemas (as
-its server offers them for the source's groups), in catalog order."
+its server offers them for the source's groups), in catalog order. 0.14.0
+(#43): only the tools lisp-mcp's tools/list would show now (the source's
+:TOOL-LIST mode; by default those a live connection can run, and those that
+need none). The others can still be called."
   (declare (ignore context))
-  (let ((lm:*state* (lisp-tools-state source)))
+  (let* ((lm:*state* (lisp-tools-state source))
+         (visible (lm::visible-tool-names)))
     (loop for name in (lisp-tools-names source)
           for entry = (%entry name)
-          collect (llm:make-llm-tool :name name
-                                     :description (second entry)
-                                     :parameters (lm::tool-schema name (%copy-schema (third entry)))))))
+          when (member name visible :test #'string=)
+            collect (llm:make-llm-tool :name name
+                                       :description (second entry)
+                                       :parameters (lm::tool-schema name (%copy-schema (third entry)))))))
 
 (defmethod agent:tool-executable-p ((source lisp-tools) name &key context)
   (declare (ignore context))

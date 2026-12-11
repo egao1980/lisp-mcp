@@ -37,13 +37,17 @@
 [--verbose] (or LISP_MCP_VERBOSE=1): verbose output by default.
 [--tools GROUPS] (or LISP_MCP_TOOLS): comma list of source, edit, output, repl,
 debug, inspect, jobs, or the presets code (source,edit,output), image
-(repl,debug,inspect,jobs,output) and all (the default)."
+(repl,debug,inspect,jobs,output) and all (the default).
+[--tool-list live|all-until-connected|all] (or LISP_MCP_TOOL_LIST): which
+tools tools/list shows (*TOOL-LIST-MODES*; default live)."
   (process-protocol:reset-inherited-exception-ports) ; #27, before anything traps
   (let* ((opts (parse-cli args))
          (root (or (getf opts :root) (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))
          (tools (let ((spec (or (getf opts :tools) (uiop:getenv "LISP_MCP_TOOLS"))))
                   (and (stringp spec) (plusp (length (string-trim " " spec))) spec)))
-         (server (make-lisp-mcp-server :root root :tools tools)))
+         (server (make-lisp-mcp-server :root root :tools tools
+                                       :tool-list (or (getf opts :tool-list) (uiop:getenv "LISP_MCP_TOOL_LIST")
+                                                      *tool-list*))))
     (configure-output-limits :lines (getf opts :max-output-lines) :chars (getf opts :max-output-chars)
                              :verbose (getf opts :verbose))
     (alexandria:when-let ((backend (getf opts :spawn)))

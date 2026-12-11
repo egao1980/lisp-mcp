@@ -1,15 +1,18 @@
 (in-package #:lisp-mcp/tests)
 
 (deftest tool-descriptions-are-short
-  (with-project (root)
-    (let ((tools (mcp:list-tools *server*)))
-      (ok (> (length tools) 50))
-      (dolist (tool tools)
-        (ok (<= (length (mcp:mcp-tool-description tool)) 120)
-            (format nil "~A: ~D chars" (mcp:mcp-tool-name tool) (length (mcp:mcp-tool-description tool))))))
-    ;; 0.10.0: the edit op table moved here from seven tool schemas
-    ;; 0.11.0: patterns
-    (ok (< (length (mcp:mcp-server-instructions *server*)) 2600))))
+  ;; 0.14.0: the whole catalog, not what a server with no connection lists
+  (let ((lisp-mcp::*tool-list* :all))
+    (with-project (root)
+      (let ((tools (mcp:list-tools *server*)))
+        (ok (> (length tools) 50))
+        (dolist (tool tools)
+          (ok (<= (length (mcp:mcp-tool-description tool)) 120)
+              (format nil "~A: ~D chars" (mcp:mcp-tool-name tool) (length (mcp:mcp-tool-description tool))))))
+      ;; 0.10.0: the edit op table moved here from seven tool schemas
+      ;; 0.11.0: patterns
+      ;; 0.14.0: +43, tools show once a connection can run them
+      (ok (< (length (mcp:mcp-server-instructions *server*)) 2650)))))
 
 (deftest job-arguments-key
   (let ((a (mcp:json-object "code" "(f)" "timeout" 5 "package" "X"))

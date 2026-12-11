@@ -7,7 +7,7 @@
 EDIT (structural, never unbalanced; the only way to write .lisp): one edit call takes edits, a list of {op, …} run in order, each on the text the ones before left. All are verified before any write; one failure writes nothing and its error names the index. An item's path defaults to the call's. Ops: replace (locator, code), insert (locator, code, where: after|before|first|last), delete (locator), wrap (locator, head), splice | raise | transpose (locator), slurp | barf (locator, direction: forward), move (locator, target_locator, target_path, where), repair (index: 0), rename-symbol (symbol, new_name; an item path limits it to that file), add-export (package, symbol), new-file (path, code). Locator: a pattern \"(defun foo _ ___ (:target (let ___)))\": _ one form, __ one+, ___ any; mark (:target P), depth (:deep P), roles (:args) (:doc) (:decls) (:body); context (:in C P) (:near LINE P), pick (:nth N P). Results print patterns. Shorthand: \"defun foo\", \"f//let\", path:0.2, line:12[:col], offset:N, hash:H, comment:N[-M]. where first|last: inside the target. An item's expected_hash (source-read's hash or read's sha256:<64 hex>) is checked against the file before the call (a stale one shows the form and hash now); dry_run shows one diff per file. Code is re-indented.")
     (:edit-image " compile=true appends the image's notes.")
     (:repl "
-LIVE (separate process): repl-spawn (SBCL with Swank/Slynk; or backend python, node, shell, powershell) or repl-connect, then repl-eval / repl-compile / repl-load-system / repl-run-tests. repl-list shows what each connection can do.")
+LIVE (separate process): repl-spawn (SBCL with Swank/Slynk; or backend python, node, shell, powershell) or repl-connect, then repl-eval / repl-compile / repl-load-system / repl-run-tests. Tools show once a connection can run them; repl-list shows what each connection can do.")
     (:debug "
 DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals, debug-eval-in-frame, debug-step, then debug-invoke-restart.")
     (:inspect "
@@ -142,13 +142,28 @@ without the image arguments of a source or edit tool when no image group is on."
 (defparameter *version* (build-version)
   "lisp-mcp's version, from lisp-mcp.asd at build time; initialize reports it.")
 
-(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools)
+(defclass lisp-mcp-server (mcp:mcp-server)
+  ((state :initarg :state :reader server-state
+          :documentation "The LISP-MCP-STATE this server serves."))
+  (:documentation "0.14.0 (#43): tools/list shows the tools VISIBLE-TOOL-NAMES gives; every
+registered tool can still be called."))
+
+(defmethod mcp:list-tools ((server lisp-mcp-server) &key cursor)
+  (declare (ignore cursor))
+  (let ((visible (visible-tool-names :state (server-state server))))
+    (remove-if-not (lambda (tool) (member (mcp:mcp-tool-name tool) visible :test #'string=))
+                   (call-next-method))))
+
+(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
-selects (see PARSE-TOOL-GROUPS; default all). Binds *STATE* and *SERVER*."
-  (setf *state* (make-state :root root :tool-groups tools))
+selects (see PARSE-TOOL-GROUPS; default all). TOOL-LIST (0.14.0) says which
+of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*, :LIVE).
+Binds *STATE* and *SERVER*."
+  (setf *state* (make-state :root root :tool-groups tools :tool-list tool-list))
   (process-backend-uiop:use-uiop-process-backend)
-  (let ((server (make-instance 'mcp:mcp-server :name name :version version)))
+  (let ((server (make-instance 'lisp-mcp-server :name name :version version :state *state*)))
     (setf (mcp:mcp-server-instructions server) (server-instructions)
+          (state-server *state*) server
           *server* server)
     (dolist (tool (reverse *tools*))
       (destructuring-bind (tool-name description schema annotations handler) tool
