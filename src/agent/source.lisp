@@ -174,19 +174,22 @@ connection that cannot say counts as :UNKNOWN, so its code is not trusted."
     (and language (not (eq language :common-lisp)) language)))
 
 (defun %foreign-code-resources (tools args)
-  "(\"<language>:eval\") when the call with ARGS runs code in a session that is
-not a Lisp image (\"python:eval\", \"shell:eval\", \"javascript:eval\",
-\"powershell:eval\"), else NIL. The Lisp form scanner says nothing true about
-such code (`rm -rf x` reads as three symbols), so it gets one resource that no
-observe rule accepts: it always asks, and :OBSERVE refuses it."
+  "(\"session:<language>:eval\") when the call with ARGS runs code in a session
+that is not a Lisp image (\"session:python:eval\", \"session:shell:eval\",
+\"session:javascript:eval\", \"session:powershell:eval\"), else NIL. The Lisp
+form scanner says nothing true about such code (`rm -rf x` reads as three
+symbols), so it gets one resource that no observe rule accepts: it always
+asks, and :OBSERVE refuses it. 0.12.0 (#48): the session: prefix keeps it
+apart from Lisp scan resources (\"lisp:calls x:eval\")."
   (alexandria:when-let ((language (%foreign-language tools args)))
-    (list (format nil "~(~A~):eval" language))))
+    (list (format nil "session:~(~A~):eval" language))))
 
 (defun %code-resources (tools args)
   "FORM-RESOURCES of the `code` argument, in the call's package or the
 source's; (\"*\") for missing or blank code. 0.8.0: code for a session that is
-not a Lisp image is not Lisp to scan: its one resource is \"<language>:eval\"
-(%FOREIGN-CODE-RESOURCES), which is never observe-safe."
+not a Lisp image is not Lisp to scan: its one resource is
+\"session:<language>:eval\" (%FOREIGN-CODE-RESOURCES), which is never
+observe-safe."
   (let ((code (lm::arg-string args "code")))
     (cond ((%blank-p code) (list "*"))
           ((%foreign-code-resources tools args))
@@ -222,7 +225,7 @@ climbs out of it (agent-tools' convention)."
 (defun %compile-resources (tools args)
   "repl-compile: the file, then the scan of the located form in the package in
 effect at it, or of the whole file. On a session that is not a Lisp image:
-the file and \"<language>:eval\" (the file is that language's code)."
+the file and \"session:<language>:eval\" (the file is that language's code)."
   (let ((path (lm::arg-string args "path"))
         (foreign (%foreign-code-resources tools args)))
     (cond ((%blank-p path) (list "*"))
@@ -324,9 +327,12 @@ compiles it and as repl-compile scans (#17). No locatable form →
   (alexandria:starts-with-subseq prefix name))
 
 (defun %resources (tools name args)
-  "Resources of tool NAME with decoded ARGS (see the brief's table). 0.8.0, a
-session that is not a Lisp image: code is \"<language>:eval\", a load is
-\"<language>:load:<name>\"; repl-spawn of one is \"image:spawn:<backend>\"."
+  "Resources of tool NAME with decoded ARGS (see the brief's table). A session
+that is not a Lisp image (0.12.0, #47 #48): code is
+\"session:<language>:eval\", a load is \"session:<language>:load:<name>\";
+repl-spawn of one is \"image:spawn:<backend>\", repl-connect to one is
+\"image:<backend>:<host>:<port>\" or \"image:<backend>:<url>\". A Swank or
+Slynk attach stays \"image:<host>:<port>\"."
   (flet ((path-of (key)
            (let ((p (lm::arg-string args key)))
              (and (not (%blank-p p)) (%path-resource tools p)))))
@@ -345,7 +351,7 @@ session that is not a Lisp image: code is \"<language>:eval\", a load is
            (let ((system (lm::arg-string args "system"))
                  (foreign (%foreign-language tools args)))
              (cond ((%blank-p system) (list "*"))
-                   (foreign (list (format nil "~(~A~):load:~A" foreign system)))
+                   (foreign (list (format nil "session:~(~A~):load:~A" foreign system)))
                    (t (list (concatenate 'string "system:" (string-downcase system)))))))
           ((string= name "debug-invoke-restart") (%restart-resources tools args))
           ((string= name "repl-spawn")
@@ -354,10 +360,15 @@ session that is not a Lisp image: code is \"<language>:eval\", a load is
                        "image:spawn"
                        (format nil "image:spawn:~(~A~)" backend)))))
           ((string= name "repl-connect")
-           (let ((port (lm::arg-int args "port"))
-                 (url (lm::arg-string args "url")))
-             (cond (port (list (format nil "image:~A:~D" (lm::arg-string args "host" "127.0.0.1") port)))
-                   ((not (%blank-p url)) (list (concatenate 'string "image:" url)))
+           (let* ((port (lm::arg-int args "port"))
+                  (url (lm::arg-string args "url"))
+                  (backend (lm::arg-string args "backend" "swank"))
+                  ;; #47: an attach to a session that is not Lisp names its backend
+                  (prefix (if (member backend '("swank" "slynk") :test #'string-equal)
+                              "image:"
+                              (format nil "image:~(~A~):" backend))))
+             (cond (port (list (format nil "~A~A:~D" prefix (lm::arg-string args "host" "127.0.0.1") port)))
+                   ((not (%blank-p url)) (list (concatenate 'string prefix url)))
                    (t (list "*")))))
           (t (list "*")))))
 
@@ -515,6 +526,39 @@ keep running), interrupt running jobs, and refuse later calls. Idempotent.
                (repl:repl-error () nil))
              (lm::remove-connection name :state state))
     nil))
+
+(defun lisp-tools-connection-info (tools &optional connection)
+  "#46: what connection CONNECTION of TOOLS (a name; default: the source's
+default connection) says about itself, a plist: :NAME, :LANGUAGE (a keyword:
+:COMMON-LISP, :PYTHON, :JAVASCRIPT, :SHELL, :POWERSHELL; :UNKNOWN when it
+does not say), :IMPLEMENTATION, :VERSION, :PID, :CONTEXT (as
+REPL-PROTOCOL:CONNECTION-INFO gives them), :CAPABILITIES (the keywords of
+REPL-PROTOCOL:REPL-CAPABILITIES) and :SPAWNED (true for a session this source
+started). NIL when there is no such connection. A closed connection is
+(:NAME N :CLOSED T); a stopped image (a job-control stop) is (:NAME N
+:SPAWNED T :STOPPED T), without a call into it. Otherwise this is a call into
+the session: a failure signals REPL-PROTOCOL:REPL-ERROR."
+  (let* ((lm:*state* (lisp-tools-state tools))
+         (conn (handler-case (lm::find-connection connection lm:*state*)
+                 (lm::lisp-mcp-error () nil)))
+         (name (and conn (lm::registered-name conn))))
+    (when conn
+      (let ((process (repl:connection-process conn)))
+        (cond ((not (repl:repl-connected-p conn)) (list :name name :closed t))
+              ((lm::process-stopped-p process) (list :name name :spawned t :stopped t))
+              (t (let* ((info (repl:repl-connection-info conn))
+                        (language (or (repl:connection-info-language info) :unknown)))
+                   (when name
+                     (bt2:with-lock-held ((lm::state-lock lm:*state*))
+                       (setf (gethash name (lm::state-languages lm:*state*)) language)))
+                   (list :name name
+                         :language language
+                         :implementation (repl:connection-info-implementation info)
+                         :version (repl:connection-info-version info)
+                         :pid (repl:connection-info-pid info)
+                         :context (repl:connection-info-context info)
+                         :capabilities (repl:repl-capabilities conn)
+                         :spawned (and process t)))))))))
 
 (defun lisp-tools-instructions (tools)
   "Text for the agent's instructions: lisp-mcp's server instructions for the
