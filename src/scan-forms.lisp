@@ -376,7 +376,7 @@ fresh string stream.")
                  (if handler
                      (funcall handler args env scan)
                      (progn (%emit scan (concatenate 'string "lisp:calls " key))
-                            (%walk-forms args env scan)))))))))
+                       (%walk-forms args env scan)))))))))
 
 (defun %walk-qq (x level env scan)
   "Quasiquoted X: only the unquoted parts (at LEVEL 1) are walked as forms."

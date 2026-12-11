@@ -239,7 +239,7 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
   (if (nth-value 1 (repl-protocol:find-program "zsh"))
       (shell-session-checks "zsh" "program" "zsh")
       (progn (format t "~&    [zsh] skipped: zsh is not on PATH~%")
-             (skip "zsh is not on PATH"))))
+        (skip "zsh is not on PATH"))))
 
 (deftest powershell-session
   (with-runtime ("powershell" "repl-backend-powershell" ("pwsh" "powershell") "backend" "powershell" '())

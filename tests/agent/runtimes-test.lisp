@@ -53,7 +53,7 @@ not older than its floor in *BACKENDS*), else the reason to skip."
   (let ((missing (runtime-missing "repl-backend-python" "python3")))
     (if missing
         (progn (format t "~&    [agent python] skipped: ~A~%" missing)
-               (skip (format nil "python: ~A" missing)))
+          (skip (format nil "python: ~A" missing)))
         (let ((events '()))
           (with-tools (tools root :on-image-event (lambda (source event)
                                                     (declare (ignore source))
@@ -111,7 +111,7 @@ not older than its floor in *BACKENDS*), else the reason to skip."
   (let ((missing (runtime-missing "repl-backend-shell" "bash" "sh")))
     (if missing
         (progn (format t "~&    [agent shell] skipped: ~A~%" missing)
-               (skip (format nil "shell: ~A" missing)))
+          (skip (format nil "shell: ~A" missing)))
         (with-tools (tools root) '()
           (let ((spawned (said "shell" "repl-spawn" (tool tools "repl-spawn" "backend" "shell"))))
             (ok (has "shell-1: shell " spawned)))

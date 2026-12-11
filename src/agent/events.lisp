@@ -119,7 +119,9 @@
    (text :initarg :text :initform "" :reader image-event-text))
   (:documentation "Something a Lisp image did outside a tool call (see the file header)."))
 
-(defun image-event-p (x) (typep x 'image-event))
+(defun image-event-p (x)
+  "True if X is an IMAGE-EVENT."
+  (typep x 'image-event))
 
 (defmethod print-object ((event image-event) stream)
   (print-unreadable-object (event stream :type t)

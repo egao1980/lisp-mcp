@@ -158,8 +158,8 @@ debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhe
             do (let ((c (char text i)))
                  (if (and (char= c (code-char 27)) (< (1+ i) n) (char= (char text (1+ i)) #\[))
                      (progn (incf i 2)
-                            (loop while (and (< i n) (not (alpha-char-p (char text i)))) do (incf i))
-                            (incf i))
+                       (loop while (and (< i n) (not (alpha-char-p (char text i)))) do (incf i))
+                       (incf i))
                      (progn (write-char c out) (incf i))))))))
 
 (defparameter *build-noise-prefixes*
