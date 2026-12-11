@@ -39,7 +39,7 @@
                       (src:diagnostic-severity d) (src:diagnostic-kind d)
                       (substitute #\Space #\Newline (src:diagnostic-message d))))
             (when imbalances
-              (format s "Use edit-structure op repair to apply a suggested fix; forms marked recovered refuse other edits.~%")))))))
+              (format s "Use edit with op repair to apply a suggested fix; forms marked recovered refuse other edits.~%")))))))
 
 (defun comment-block-title (block)
   "The first line of comment block BLOCK, cut at 60 characters."

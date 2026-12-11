@@ -52,10 +52,11 @@
 
 (deftest observe-refuses-other-tools
   (with-tools (tools root :mode :observe) `(("demo.lisp" ,+demo+))
-    (dolist (name '("edit-replace" "edit-new-file" "repl-spawn" "repl-compile" "repl-load-system"
+    (dolist (name '("edit" "repl-spawn" "repl-compile" "repl-load-system"
                     "repl-run-tests" "debug-invoke-restart" "inspect-action" "job-cancel"))
-      (let ((c (refusal (tool tools name "path" "demo.lisp" "locator" "defun half"
-                              "code" "(defun half (x) x)"))))
+      (let ((c (refusal (apply #'tool tools name
+                               (edit-kv "path" "demo.lisp" "op" "replace" "locator" "defun half"
+                                        "code" "(defun half (x) x)")))))
         (ok c name)
         (ok (equal name (and c (a:tool-permission-denied-action c))))))
     (ok (equal +demo+ (read-project-file root "demo.lisp")) "the file is untouched")

@@ -29,12 +29,28 @@
     (ok (equal '("path:../x.lisp") (resources tools "source-read" "path" "../x.lisp"))
         "a path outside the root is kept as given")
     (ok (equal '("*") (resources tools "source-find-definitions" "symbol" "half")) "no path")
-    (ok (equal '("path:demo.lisp") (resources tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                                              "code" "(defun half (x) x)")))
-    (ok (resources= (resources tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                               "code" "(defun half (x) (print x))" "compile" t)
+    (ok (equal '("path:demo.lisp") (apply #'resources tools "edit"
+                                          (edit-kv "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                                   "code" "(defun half (x) x)"))))
+    (ok (resources= (apply #'resources tools "edit"
+                           (edit-kv "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                    "code" "(defun half (x) (print x))" "compile" t))
                     '("path:demo.lisp" "lisp:defines cl-user:half" "lisp:io"))
-        "compile=true scans the new code")))
+        "compile=true scans the new code")
+    ;; 0.10.0: one call, several items
+    (ok (equal '("path:demo.lisp" "path:other.lisp")
+               (resources tools "edit" "path" "demo.lisp"
+                          "edits" (vector (args "op" "delete" "locator" "defun half")
+                                          (args "op" "move" "locator" "defun quarter"
+                                                "target_path" "other.lisp" "target_locator" "path:0")
+                                          (args "op" "new-file" "path" "other.lisp" "code" "(x)"))))
+        "every item's path and target_path, the call's path as the default, once each")
+    (ok (equal '("path:demo.lisp" "*")
+               (resources tools "edit" "path" "demo.lisp"
+                          "edits" (vector (args "op" "delete" "locator" "defun half")
+                                          (args "op" "rename-symbol" "symbol" "half" "new_name" "h"))))
+        "a rename-symbol without its own path: every file")
+    (ok (equal '("*") (resources tools "edit" "path" "demo.lisp")) "no edits")))
 
 (deftest resources-compile
   (with-tools (tools root) `(("demo.lisp" ,+demo+) ("app.lisp" ,+my-app-file+))
@@ -54,38 +70,47 @@
         "a locator that misses")))
 
 (deftest resources-edit-compile-in-the-file-package
-  ;; #17: edit-* with compile=true scans `code` in the package in effect at the
-  ;; located form, as the edit compiles it (and as repl-compile scans).
-  (with-tools (tools root) `(("app.lisp" ,+my-app-file+) ("demo.lisp" ,+demo+))
-    (ok (resources= (resources tools "edit-replace" "path" "app.lisp" "locator" "defun start"
-                               "code" "(defun start () (print :go))" "compile" t)
-                    '("path:app.lisp" "lisp:defines my-app:start" "lisp:io"))
-        "edit-replace: the file's in-package, not cl-user")
-    (ok (resources= (resources tools "edit-insert" "path" "app.lisp" "locator" "defun start"
-                               "code" "(defun stop () 1)" "compile" t)
-                    '("path:app.lisp" "lisp:defines my-app:stop"))
-        "edit-insert after the form")
-    (ok (resources= (resources tools "edit-insert" "path" "app.lisp" "locator" "path:0"
-                               "where" "after" "code" "(defun stop () 1)" "compile" t)
-                    '("path:app.lisp" "lisp:defines my-app:stop"))
-        "after the in-package form: its package")
-    (ok (resources= (resources tools "edit-insert" "path" "app.lisp" "locator" "path:0"
-                               "where" "before" "code" "(defun stop () 1)" "compile" t)
-                    '("path:app.lisp" "lisp:defines cl-user:stop"))
-        "before the in-package form: the package before it")
-    (ok (resources= (resources tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                               "code" "(defun half (x) x)" "compile" t)
-                    '("path:demo.lisp" "lisp:defines cl-user:half"))
-        "no in-package: cl-user")
-    (ok (resources= (resources tools "edit-replace" "path" "app.lisp" "locator" "defun nope"
-                               "code" "(defun nope () 1)" "compile" t)
-                    '("path:app.lisp" "lisp:defines cl-user:nope"))
-        "a locator that misses: the call's or source's package"))
-  (with-tools (tools root :package "my-app") `(("demo.lisp" ,+demo+))
-    (ok (resources= (resources tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                               "code" "(defun half (x) x)" "compile" t)
-                    '("path:demo.lisp" "lisp:defines cl-user:half"))
-        "the file decides, as the compile does, not the source's :package")))
+  ;; #17: edit with compile=true scans each item's `code` in the package in
+  ;; effect at the located form, as the edit compiles it (and as repl-compile scans).
+  (flet ((edit-resources (tools &rest kv)
+           (apply #'resources tools "edit" (apply #'edit-kv "compile" t kv))))
+    (with-tools (tools root) `(("app.lisp" ,+my-app-file+) ("demo.lisp" ,+demo+))
+      (ok (resources= (edit-resources tools "op" "replace" "path" "app.lisp" "locator" "defun start"
+                                      "code" "(defun start () (print :go))")
+                      '("path:app.lisp" "lisp:defines my-app:start" "lisp:io"))
+          "replace: the file's in-package, not cl-user")
+      (ok (resources= (edit-resources tools "op" "insert" "path" "app.lisp" "locator" "defun start"
+                                      "code" "(defun stop () 1)")
+                      '("path:app.lisp" "lisp:defines my-app:stop"))
+          "insert after the form")
+      (ok (resources= (edit-resources tools "op" "insert" "path" "app.lisp" "locator" "path:0"
+                                      "where" "after" "code" "(defun stop () 1)")
+                      '("path:app.lisp" "lisp:defines my-app:stop"))
+          "after the in-package form: its package")
+      (ok (resources= (edit-resources tools "op" "insert" "path" "app.lisp" "locator" "path:0"
+                                      "where" "before" "code" "(defun stop () 1)")
+                      '("path:app.lisp" "lisp:defines cl-user:stop"))
+          "before the in-package form: the package before it")
+      (ok (resources= (edit-resources tools "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                      "code" "(defun half (x) x)")
+                      '("path:demo.lisp" "lisp:defines cl-user:half"))
+          "no in-package: cl-user")
+      (ok (resources= (edit-resources tools "op" "replace" "path" "app.lisp" "locator" "defun nope"
+                                      "code" "(defun nope () 1)")
+                      '("path:app.lisp" "lisp:defines cl-user:nope"))
+          "a locator that misses: the call's or source's package")
+      (ok (resources= (resources tools "edit" "compile" t
+                                 "edits" (vector (args "op" "replace" "path" "app.lisp" "locator" "defun start"
+                                                       "code" "(defun start () 1)")
+                                                 (args "op" "insert" "path" "demo.lisp" "locator" "defun half"
+                                                       "code" "(defun thrice (x) (* x 3))")))
+                      '("path:app.lisp" "path:demo.lisp" "lisp:defines my-app:start" "lisp:defines cl-user:thrice"))
+          "several items: each in its own file's package"))
+    (with-tools (tools root :package "my-app") `(("demo.lisp" ,+demo+))
+      (ok (resources= (edit-resources tools "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                      "code" "(defun half (x) x)")
+                      '("path:demo.lisp" "lisp:defines cl-user:half"))
+          "the file decides, as the compile does, not the source's :package"))))
 
 (deftest resources-image-tools
   (with-tools (tools root) '()
@@ -112,12 +137,12 @@
     (ok (not (approval-p tools "debug-eval-in-frame" "frame" 0 "code" "(+ 1 2)")))
     (dolist (name +approval-tools+)
       (ok (approval-p tools name) name))
-    (dolist (name '("source-read" "source-outline" "source-check" "edit-replace" "edit-new-file"
+    (dolist (name '("source-read" "source-outline" "source-check" "edit"
                     "repl-disconnect" "repl-list" "debug-state" "debug-backtrace" "job-wait"
                     "job-cancel" "output-read" "repl-interrupt"))
       (ok (not (approval-p tools name)) name))
-    (ok (approval-p tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                    "code" "(defun half (x) x)" "compile" t)
+    (ok (apply #'approval-p tools "edit" (edit-kv "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                                  "code" "(defun half (x) x)" "compile" t))
         "compile=true: a definition asks"))
   (with-tools (tools root :needs-approval nil) '()
     (ok (not (approval-p tools "repl-eval" "code" "(setf *x* 1)")))

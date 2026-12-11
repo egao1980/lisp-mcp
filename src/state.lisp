@@ -94,8 +94,8 @@ image arguments of source and edit tools come with them.")
   "Names for common --tools selections.")
 
 (defun tool-group (name)
-  "Group of tool NAME, from its prefix."
-  (loop for (prefix . group) in '(("source-" . :source) ("edit-" . :edit) ("output-" . :output)
+  "Group of tool NAME, from its prefix (the edit group's one tool is edit)."
+  (loop for (prefix . group) in '(("source-" . :source) ("edit" . :edit) ("output-" . :output)
                                   ("repl-" . :repl) ("debug-" . :debug) ("inspect" . :inspect)
                                   ("job-" . :jobs))
         when (alexandria:starts-with-subseq prefix name) return group

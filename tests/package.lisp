@@ -15,6 +15,32 @@
     (values (format nil "~{~A~}" (map 'list (lambda (c) (gethash "text" c)) content))
             (gethash "isError" result))))
 
+(defparameter *call-keys* '("dry_run" "compile" "connection" "verbose")
+  "Arguments of the edit call itself; the rest go in its one item.")
+
+(defun edit-args (kvs)
+  "The edit tool's arguments for one operation: KVS mixes the item's fields
+and the call's (*CALL-KEYS*)."
+  (let ((call '()) (item '()))
+    (loop for (k v) on kvs by #'cddr
+          do (if (member k *call-keys* :test #'string=)
+                 (setf call (list* k v call))
+                 (setf item (list* k v item))))
+    (list* "edits" (vector (apply #'mcp:json-object item)) call)))
+
+(defun edit (&rest kvs)
+  "Call edit with one operation (see EDIT-ARGS). → (values text error-p)."
+  (apply #'call "edit" (edit-args kvs)))
+
+(defun edits (path &rest items)
+  "Call edit on PATH with ITEMS (plists); a plist's leading keyword pairs
+:dry-run / :compile / :verbose set the call's. → (values text error-p)."
+  (let ((call-args (loop while (keywordp (first items))
+                         nconc (list (string-downcase (substitute #\_ #\- (string (pop items)))) (pop items)))))
+    (apply #'call "edit" "path" path
+           "edits" (map 'vector (lambda (kvs) (apply #'mcp:json-object kvs)) items)
+           call-args)))
+
 (defun write-project-file (root name text)
   (let ((path (merge-pathnames name root)))
     (ensure-directories-exist path)

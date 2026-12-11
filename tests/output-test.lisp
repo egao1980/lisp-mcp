@@ -67,7 +67,7 @@
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
     ;; a locator that misses lists close matches
-    (multiple-value-bind (text error) (call "edit-delete" "path" "src/demo.lisp" "locator" "defun frobb")
+    (multiple-value-bind (text error) (edit "op" "delete" "path" "src/demo.lisp" "locator" "defun frobb")
       (ok error)
       (ok (search "Close matches" text))
       (ok (search "defun frob" text))
@@ -80,18 +80,18 @@
     (let ((hash (let ((check (call "source-check" "path" "src/demo.lisp" "rules" "none")))
                   (string-right-trim '(#\) #\Newline) (subseq check (+ 5 (search "hash " check)))))))
       (multiple-value-bind (text error)
-          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+          (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                 "code" "(defun caller () (frob 2))" "expectedHash" "0000000000000000")
         (ok error "camelCase expectedHash is honoured")
         (ok (search "may already be applied" text))
         (ok (search "The form now reads (path:3)" text))
         (ok (search (format nil "retry with expected_hash ~A" hash) text)))
       ;; "false" as a string is false: this writes
-      (ok (search "Wrote" (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+      (ok (search "Wrote" (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                                 "code" "(defun caller () (frob 3))" "dry_run" "false"
                                 "compile" t)))
       (ok (search "compile skipped: No live image"
-                  (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                  (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                         "code" "(defun caller () (frob 4))" "compile" t))))))
 
 (defun tool-schema-properties (name)
@@ -102,21 +102,21 @@
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
     (testing "only tools with a verbose form carry the argument"
-      (ok (gethash "verbose" (tool-schema-properties "edit-replace")))
+      (ok (gethash "verbose" (tool-schema-properties "edit")))
       (ok (gethash "verbose" (tool-schema-properties "repl-eval")))
       (ng (gethash "verbose" (tool-schema-properties "source-read"))))
     (testing "a written edit reports its size, not the diff"
-      (let ((text (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+      (let ((text (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                         "code" "(defun caller () (frob 5))")))
         (ok (search "Wrote" text))
         (ok (search "(+1 -1 lines)" text))
         (ng (search "+(defun caller () (frob 5))" text))))
     (testing "verbose=true and dry runs show the diff"
       (ok (search "+(defun caller () (frob 6))"
-                  (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                  (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                         "code" "(defun caller () (frob 6))" "verbose" t)))
       (ok (search "+(defun caller () (frob 7))"
-                  (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+                  (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                         "code" "(defun caller () (frob 7))" "dry_run" t))))))
 
 (deftest passing-checks-are-dropped

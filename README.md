@@ -5,7 +5,7 @@ A Common Lisp [MCP](https://modelcontextprotocol.io) server with three layers. B
 | Layer | Library | What it gives an agent |
 |-------|---------|------------------------|
 | **Source** (read only) | [`lisp-source-protocol`](https://github.com/egao1980/lisp-source-protocol) | Outline, form text and file hash, read-check and lint, paren imbalances with a suggested fix, static definitions, references and packages. Never evaluates (`#.` refused) and never interns. Every `#+`/`#-` branch is a form whatever the server's own features: the outline shows its prefix (`#-sbcl defun impl`). |
-| **Edit** (structural) | same | Replace, insert, delete; wrap, splice, raise, slurp and barf, transpose, move (also across files) and repair through `edit-structure`; rename-symbol, add-export, new-file. Inserted code is re-indented in place; every `#+`/`#-` form and every comment in it is written. Each write is re-read first and refused if it would unbalance the file or if `expected_hash` is stale. |
+| **Edit** (structural) | same | One `edit` tool takes a list of ops: replace, insert, delete; wrap, splice, raise, slurp and barf, transpose, move (also across files), repair; rename-symbol, add-export, new-file. They run in order on the text the earlier ones left, and the call writes all of them or none. Inserted code is re-indented in place; every `#+`/`#-` form and every comment in it is written. Each step is re-read and refused if it would unbalance the file; a stale `expected_hash` refuses the call. |
 | **Live image** | [`repl-protocol`](https://github.com/egao1980/repl-protocol) + [Swank](https://github.com/egao1980/repl-backend-swank) / [Slynk](https://github.com/egao1980/repl-backend-slynk) | Eval, compile (notes mapped to file positions), load-system, run-tests, debugger (a value, not a hang) with stepping, inspector, xref, threads, Slynk channels. The image is a separate process, so this server never runs project code. |
 
 ## Run
@@ -51,14 +51,14 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 18.7 KB for all 57 tools (0.4.1: 35 KB for 63). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
 ## Tools
 
 - **source:** `source-outline`, `source-read`, `source-check`, `source-find-definitions`, `source-find-references`, `source-packages`
-- **edit:** `edit-replace`, `edit-insert`, `edit-delete`, `edit-structure`, `edit-rename-symbol`, `edit-add-export`, `edit-new-file`
+- **edit:** `edit`
 - **repl:** `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `repl-interrupt`, `repl-output`, `repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-macroexpand`, `repl-xref`, `repl-find-definitions`, `repl-threads`, `repl-trace`, `repl-channel-open`, `repl-channel-list`, `repl-channel-close`
 - **debugger:** `debug-state`, `debug-backtrace`, `debug-frame-locals`, `debug-frame-source`, `debug-eval-in-frame`, `debug-step`, `debug-invoke-restart`, `debug-return-from-frame`, `debug-restart-frame`
 - **inspector:** `inspect`, `inspect-part`, `inspect-action`, `inspect-back`, `inspect-condition`, `inspect-frame-var`, `inspect-history`
@@ -67,7 +67,36 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 
 **Spawned images.** `repl-spawn` (and `--spawn`) starts `ros +Q run --` (no Quicklisp) in the root. When the root is a cl-repo project (an `.asd` at its top) and `cl-repo` is on `PATH`, the image runs under `cl-repo run --`: cl-repo syncs the project, and the image's ASDF registry has the project and the systems cl-repo installed for it, with cl-repo's fasl root, so `repl-load-system` and `repl-run-tests` of the project work. That spawn may take up to 600 s (the sync). An explicit `command` is used as given. Without cl-repo the registry has only the server (swank / slynk) and the child's own configuration (`CL_SOURCE_REGISTRY`). The image starts with SIGTTIN and SIGTTOU ignored (0.7.5, repl-protocol 0.2.10, #37): it runs in a background process group on the server's terminal, where a tty read or a terminal-mode change used to stop it and its launcher (state T) until they were killed. A stopped image (ps state T, from SIGSTOP or anything else) is reported, not waited on: `repl-list` shows it as `STOPPED`, and `job-status` / `job-wait` of its jobs say so at once.
 
-`edit-structure` takes an `op`: `wrap` (`head`, e.g. `"when (ready-p)"`; empty gives `(FORM)`), `splice`, `raise`, `slurp` / `barf` (`direction` `forward` or `backward`), `transpose`, `move` (`target_locator`, optional `target_path`, `where`, `target_expected_hash`; both files are verified before either is written) and `repair` (`index` of the imbalance from `source-check`; no locator).
+**`edit`.** Arguments: `edits` (required, one or more items), `path` (the items' default), `dry_run`, `compile`, `connection`. Each item has an `op` and that op's fields, plus an optional `path` and `expected_hash`:
+
+| op | fields |
+|----|--------|
+| `replace` | `locator`, `code` |
+| `insert` | `locator`, `code`, `where` (`after` by default, or `before`) |
+| `delete` | `locator` |
+| `wrap` | `locator`, `head` (e.g. `"when (ready-p)"`; empty gives `(FORM)`) |
+| `splice`, `raise`, `transpose` | `locator` |
+| `slurp`, `barf` | `locator`, `direction` (`forward` by default, or `backward`) |
+| `move` | `locator`, `target_locator`, optional `target_path`, `where`, `target_expected_hash` |
+| `repair` | `index` of the imbalance from `source-check` (default 0; no locator) |
+| `rename-symbol` | `symbol`, `new_name`; the item's own `path` limits it to that file, else every file where it resolves |
+| `add-export` | `package`, `symbol` |
+| `new-file` | `path`, `code` (must read cleanly; never overwrites) |
+
+```json
+{"path": "src/app.lisp",
+ "edits": [{"op": "replace", "locator": "defun start", "code": "(defun start () (run))"},
+           {"op": "insert", "locator": "defun start", "code": "(defun run () :ok)"},
+           {"op": "delete", "path": "src/old.lisp", "locator": "defun run"}]}
+```
+
+- Items run in order. Each one sees the text the items before it left (re-parsed), so a locator can name a form an earlier item inserted.
+- All or nothing: every final text is verified before the first write. A failing item writes nothing; its error starts with `edits[i]` (0-based) and carries the usual retry information (close matches, or the current form and its hash).
+- `expected_hash` is checked once per file, against the file before the call.
+- The result has one line per item and one line per file with its new hash. `dry_run` shows one combined diff per file. `compile: true` compiles the changed top-level forms after the writes.
+- Each file is written atomically. Across files the call is not transactional: every file is checked against the disk first, but a disk failure between two writes leaves the files written so far.
+
+**Breaking change in 0.10.0.** `edit-replace`, `edit-insert`, `edit-delete`, `edit-structure`, `edit-rename-symbol`, `edit-add-export` and `edit-new-file` are gone, with no aliases: call `edit` with one item per operation, `op` set to the old tool's name without `edit-` (or the old `edit-structure` op), and the same other arguments. The `code` preset's `tools/list` fell from 5.3 KB to 3.3 KB; the op table and locator syntax are in the server instructions once.
 
 **Breaking change in 0.5.0.** `edit-wrap`, `edit-splice`, `edit-raise`, `edit-slurp`, `edit-barf`, `edit-transpose`, `edit-move` and `edit-repair` are gone: call `edit-structure` with `op` set to `wrap`, `splice`, `raise`, `slurp`, `barf`, `transpose`, `move` or `repair` and the same other arguments.
 

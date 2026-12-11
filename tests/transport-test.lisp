@@ -34,8 +34,8 @@
                    (gethash "version" (gethash "serverInfo" (gethash "result" (funcall by-id 1)))))
             "serverInfo reports the system's version")
         (let ((tools (gethash "tools" (gethash "result" (funcall by-id 2)))))
-          (ok (>= (length tools) 55))
-          (ok (find "edit-structure" tools :key (lambda (h) (gethash "name" h)) :test #'equal)))
+          (ok (>= (length tools) 50))
+          (ok (find "edit" tools :key (lambda (h) (gethash "name" h)) :test #'equal)))
         (ok (search "references to DEMO:FROB"
                     (gethash "text" (elt (gethash "content" (gethash "result" (funcall by-id 3))) 0))))
         (ok (find-if (lambda (m) (and (equal (gethash "method" m) "notifications/progress")
@@ -69,7 +69,7 @@
     (let ((app (mcp-backend-streamable-http:make-mcp-app *server*)))
       (multiple-value-bind (messages status) (http-call app 1 "tools/list" (mcp:json-object))
         (ok (eql 200 status))
-        (ok (>= (length (gethash "tools" (gethash "result" (first messages)))) 55)))
+        (ok (>= (length (gethash "tools" (gethash "result" (first messages)))) 50)))
       (let ((messages (http-call app 2 "tools/call"
                                  (mcp:json-object "name" "source-outline"
                                                   "arguments" (mcp:json-object "path" "src/demo.lisp"))

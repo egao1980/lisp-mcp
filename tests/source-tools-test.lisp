@@ -16,7 +16,7 @@
   (with-project (root)
     (let ((tools (mcp:list-tools *server*)))
       (ok (>= (length tools) 40))
-      (ok (find "edit-replace" tools :key #'mcp:mcp-tool-name :test #'string=))
+      (ok (find "edit" tools :key #'mcp:mcp-tool-name :test #'string=))
       (let ((read (find "source-read" tools :key #'mcp:mcp-tool-name :test #'string=)))
         (ok (eq t (gethash "readOnlyHint" (mcp:mcp-tool-annotations read))))))))
 
@@ -55,14 +55,14 @@ whatever the server's own features."
     (multiple-value-bind (text error) (call "source-read" "path" "branches.lisp" "locator" "defun impl")
       (ok error "two definitions")
       (ok (search "path:2.1  under #-sbcl" text)))
-    (let ((dry (call "edit-insert" "path" "branches.lisp" "locator" "path:2"
+    (let ((dry (edit "op" "insert" "path" "branches.lisp" "locator" "path:2"
                      "code" "#+sbcl (list :plus) #-sbcl (list :minus)" "dry_run" t)))
       (ok (search "+#+sbcl (list :plus)" dry))
       (ok (search "+#-sbcl (list :minus)" dry)))
-    (call "edit-insert" "path" "branches.lisp" "locator" "path:2"
+    (edit "op" "insert" "path" "branches.lisp" "locator" "path:2"
           "code" "#+sbcl (list :plus) #-sbcl (list :minus)")
-    (call "edit-replace" "path" "branches.lisp" "locator" "path:2.1.3" "code" ":ecl")
-    (call "edit-delete" "path" "branches.lisp" "locator" "path:1.1")
+    (edit "op" "replace" "path" "branches.lisp" "locator" "path:2.1.3" "code" ":ecl")
+    (edit "op" "delete" "path" "branches.lisp" "locator" "path:1.1")
     (ok (equal (uiop:read-file-string (merge-pathnames "branches.lisp" root))
                (format nil "(in-package #:cl-user)~%~%#-sbcl (defun impl () :ecl)~%~%#+sbcl (list :plus)~%~%#-sbcl (list :minus)~%")))
     (ok (search "clean (4 top-level forms" (call "source-check" "path" "branches.lisp" "rules" "none")))))
@@ -82,11 +82,11 @@ whatever the server's own features."
   "lisp-mcp#28 (lisp-source-protocol#11): edit-insert keeps the comments of its code."
   (with-project (root)
     (write-project-file root "probe.lisp" (format nil "(defun probe-a () 1)~%"))
-    (let ((dry (call "edit-insert" "path" "probe.lisp" "locator" "defun probe-a"
+    (let ((dry (edit "op" "insert" "path" "probe.lisp" "locator" "defun probe-a"
                      "code" *commented-code* "dry_run" t "verbose" t)))
       (ok (search "+;;; Section comment before the first inserted form." dry))
       (ok (search "+;;; Comment between forms." dry)))
-    (call "edit-insert" "path" "probe.lisp" "locator" "defun probe-a" "code" *commented-code*)
+    (edit "op" "insert" "path" "probe.lisp" "locator" "defun probe-a" "code" *commented-code*)
     (ok (equal (uiop:read-file-string (merge-pathnames "probe.lisp" root))
                (format nil "(defun probe-a () 1)~%~%~A~%" *commented-code*)))))
 
@@ -103,9 +103,9 @@ COND clauses and LABELS bodies indent as SLIME does, and a trailing comment
 goes after the closing parens."
   (with-project (root)
     (write-project-file root "outer.lisp" *labels-file*)
-    (call "edit-insert" "path" "outer.lisp" "locator" "path:0.3.1.0" "where" "before"
+    (edit "op" "insert" "path" "outer.lisp" "locator" "path:0.3.1.0" "where" "before"
           "code" (format nil "(route-hop ()~%\"Doc.\"~%(cond~%((plusp ret) :ok)~%(t :error)))"))
-    (call "edit-replace" "path" "outer.lisp" "locator" "path:0.3.1.1"
+    (edit "op" "replace" "path" "outer.lisp" "locator" "path:0.3.1.1"
           "code" (format nil "(touch ()~%(setf ret 3)) ; now 3"))
     (ok (equal (uiop:read-file-string (merge-pathnames "outer.lisp" root))
                "(defun outer (ret)
@@ -126,42 +126,42 @@ goes after the closing parens."
     (let ((check (call "source-check" "path" "broken.lisp" "rules" "none")))
       (ok (search "imbalance missing-close" check))
       (ok (search "suggested fix at 3:" check)))
-    (call "edit-structure" "op" "repair" "path" "broken.lisp")
+    (edit "op" "repair" "path" "broken.lisp")
     (ok (search "clean" (call "source-check" "path" "broken.lisp" "rules" "none")))))
 
 (deftest structural-edits
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
     (multiple-value-bind (text error)
-        (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () (frob 3")
+        (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () (frob 3")
       (ok error "unbalanced code is refused")
       (ok (search "balanced" text)))
-    (let ((dry (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+    (let ((dry (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                      "code" "(defun caller () (frob 3))" "dry_run" t)))
       (ok (search "Dry run" dry))
       ;; the operation and a real hash, not the path and the operation name
-      (ok (search "Dry run, nothing written to src/demo.lisp: replace; new file hash " dry))
+      (ok (search (format nil "0 replace \"defun caller\" src/demo.lisp~%Dry run, nothing written to src/demo.lisp; new file hash ") dry))
       (let ((at (+ (search "new file hash " dry) (length "new file hash "))))
         (ok (every (lambda (c) (digit-char-p c 16)) (subseq dry at (+ at 16)))))
       (ok (search "+(defun caller () (frob 3))" dry)))
     (ok (search "(frob 2)" (uiop:read-file-string (merge-pathnames "src/demo.lisp" root))))
     (multiple-value-bind (text error)
-        (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () 0)"
+        (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () 0)"
               "expected_hash" "0000000000000000")
       (ok error)
       (ok (search "re-read" text)))
-    (call "edit-insert" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun added () :ok)")
-    (call "edit-structure" "op" "wrap" "path" "src/demo.lisp" "locator" "path:3.3" "head" "progn")
-    (call "edit-rename-symbol" "symbol" "demo:frob" "new_name" "twiddle")
-    (call "edit-add-export" "path" "src/demo.lisp" "package" "demo" "symbol" "added")
+    (edit "op" "insert" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun added () :ok)")
+    (edit "op" "wrap" "path" "src/demo.lisp" "locator" "path:3.3" "head" "progn")
+    (edit "op" "rename-symbol" "symbol" "demo:frob" "new_name" "twiddle")
+    (edit "op" "add-export" "path" "src/demo.lisp" "package" "demo" "symbol" "added")
     (let ((text (uiop:read-file-string (merge-pathnames "src/demo.lisp" root))))
       (ok (search "(:export #:twiddle #:added)" text))
       (ok (search "(defun twiddle (x)" text))
       (ok (search (format nil "(defun caller () (progn (twiddle 2)))~%~%(defun added () :ok)") text)))
     (ok (search "clean" (call "source-check" "path" "src/demo.lisp" "rules" "none")))
-    (call "edit-new-file" "path" "src/new.lisp" "code" "(in-package #:demo)")
+    (edit "op" "new-file" "path" "src/new.lisp" "code" "(in-package #:demo)")
     (ok (probe-file (merge-pathnames "src/new.lisp" root)))
-    (ok (nth-value 1 (call "edit-new-file" "path" "src/new.lisp" "code" "(x)")) "no overwrite")))
+    (ok (nth-value 1 (edit "op" "new-file" "path" "src/new.lisp" "code" "(x)")) "no overwrite")))
 
 (deftest static-references
   (with-project (root)
@@ -197,17 +197,17 @@ goes after the closing parens."
         (ok (search "[comment:7]" outline)))
       (ok (search ";;; Five sections" (call "source-read" "path" "c.lisp" "locator" "comment:3")))
       (multiple-value-bind (text error-p)
-          (call "edit-replace" "path" "c.lisp" "locator" "line:3" "code" ";;; Four sections"
+          (edit "op" "replace" "path" "c.lisp" "locator" "line:3" "code" ";;; Four sections"
                 "expected_hash" "0000000000000000")
         (ok error-p "the hash guard holds")
         (ok (search "changed since it was read" text)))
-      (multiple-value-bind (text error-p) (call "edit-replace" "path" "c.lisp" "locator" "comment:3" "code" ";;; Four sections")
+      (multiple-value-bind (text error-p) (edit "op" "replace" "path" "c.lisp" "locator" "comment:3" "code" ";;; Four sections")
         (ok (not error-p) text))
-      (multiple-value-bind (text error-p) (call "edit-delete" "path" "c.lisp" "locator" "comment:7")
+      (multiple-value-bind (text error-p) (edit "op" "delete" "path" "c.lisp" "locator" "comment:7")
         (ok (not error-p) text))
-      (multiple-value-bind (text error-p) (call "edit-replace" "path" "c.lisp" "locator" "comment:3" "code" "(x")
+      (multiple-value-bind (text error-p) (edit "op" "replace" "path" "c.lisp" "locator" "comment:3" "code" "(x")
         (ok error-p text))
-      (multiple-value-bind (text error-p) (call "edit-delete" "path" "c.lisp" "locator" "comment:5")
+      (multiple-value-bind (text error-p) (edit "op" "delete" "path" "c.lisp" "locator" "comment:5")
         (ok error-p)
         (ok (search "No comment" text)))
       (ok (equal (alexandria:read-file-into-string path)
@@ -218,18 +218,18 @@ goes after the closing parens."
     (write-project-file root "src/demo.lisp" *demo*)
     (write-project-file root "src/other.lisp" (format nil "(in-package #:demo)~%~%(defun z () 0)~%"))
     ;; within a file
-    (call "edit-structure" "op" "move" "path" "src/demo.lisp" "locator" "defun caller" "target_locator" "defun frob" "where" "before")
+    (edit "op" "move" "path" "src/demo.lisp" "locator" "defun caller" "target_locator" "defun frob" "where" "before")
     (let ((text (uiop:read-file-string (merge-pathnames "src/demo.lisp" root))))
       (ok (< (search "(defun caller" text) (search "(defun frob" text))))
     ;; across files: both are written, and both stay clean
-    (call "edit-structure" "op" "move" "path" "src/demo.lisp" "locator" "defun caller" "target_path" "src/other.lisp"
+    (edit "op" "move" "path" "src/demo.lisp" "locator" "defun caller" "target_path" "src/other.lisp"
           "target_locator" "defun z")
     (ok (not (search "defun caller" (uiop:read-file-string (merge-pathnames "src/demo.lisp" root)))))
     (ok (search (format nil "(defun z () 0)~%~%(defun caller () (frob 2))")
                 (uiop:read-file-string (merge-pathnames "src/other.lisp" root))))
     (ok (search "clean" (call "source-check" "path" "src/other.lisp" "rules" "none")))
     ;; replaced code is re-indented
-    (call "edit-replace" "path" "src/other.lisp" "locator" "defun z"
+    (edit "op" "replace" "path" "src/other.lisp" "locator" "defun z"
           "code" (format nil "(defun z ()~%(let ((a 1))~%(+ a~%1)))"))
     (ok (search (format nil "(defun z ()~%  (let ((a 1))~%    (+ a~%       1)))")
                 (uiop:read-file-string (merge-pathnames "src/other.lisp" root))))))
@@ -238,7 +238,7 @@ goes after the closing parens."
   (with-project (root)
     (write-project-file root "src/macros.lisp"
                         (format nil "(in-package #:cl-user)~%~%(defmacro with-widget ((var) &body body) `(let ((,var 1)) ,@body))~%~%(defmacro define-thing2 (name kind spec &body body) (list name kind spec body))~%~%(defun use () nil)~%"))
-    (call "edit-replace" "path" "src/macros.lisp" "locator" "defun use"
+    (edit "op" "replace" "path" "src/macros.lisp" "locator" "defun use"
           "code" (format nil "(defun use ()~%(define-thing2 a b c~%(body)))"))
     (ok (search (format nil "(define-thing2 a b c~%    (body))")
                 (uiop:read-file-string (merge-pathnames "src/macros.lisp" root))))))
@@ -266,7 +266,7 @@ goes after the closing parens."
 (deftest edit-structure-ops
   (with-project (root)
     (flet ((text () (uiop:read-file-string (merge-pathnames "s.lisp" root)))
-           (op (&rest kvs) (apply #'call "edit-structure" "path" "s.lisp" kvs)))
+           (op (&rest kvs) (apply #'edit "path" "s.lisp" kvs)))
       (write-project-file root "s.lisp" (format nil "(defun f () (a (b c) d))~%"))
       (op "op" "slurp" "locator" "path:0.3.1")
       (ok (search "(a (b c d))" (text)) "slurp forward")
@@ -292,19 +292,19 @@ goes after the closing parens."
            (digest (file-digest path)))
       ;; the whole-file digest of the unchanged file: the edit applies
       (multiple-value-bind (text error)
-          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+          (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                 "code" "(defun caller () (frob 3))" "expected_hash" digest)
         (ok (not error) text)
         (ok (search "(frob 3)" (alexandria:read-file-into-string path))))
       ;; upper-case hex is the same digest
       (multiple-value-bind (text error)
-          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+          (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                 "code" "(defun caller () (frob 4))" "dry_run" t
                 "expected_hash" (concatenate 'string "sha256:" (string-upcase (subseq (file-digest path) 7))))
         (ok (not error) text))
       ;; the old digest after the file changed: a real mismatch, by its kind
       (multiple-value-bind (text error)
-          (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+          (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                 "code" "(defun caller () (frob 5))" "expected_hash" digest)
         (ok error)
         (ok (search (format nil "src/demo.lisp changed since it was read: its whole-file sha256 is now ~A, expected_hash was ~A."
@@ -317,7 +317,7 @@ goes after the closing parens."
       (dolist (bad (list "stale" "0000" "sha256:abc" "md5:0123456789abcdef"
                          (concatenate 'string "sha256:" (make-string 64 :initial-element #\g))))
         (multiple-value-bind (text error)
-            (call "edit-delete" "path" "src/demo.lisp" "locator" "defun caller" "expected_hash" bad)
+            (edit "op" "delete" "path" "src/demo.lisp" "locator" "defun caller" "expected_hash" bad)
           (ok error bad)
           (ok (search (format nil "expected_hash ~S is not a file hash" bad) text) text)
           (ok (search "sha256:<64 hex>" text))
@@ -327,12 +327,12 @@ goes after the closing parens."
       (let* ((check (call "source-check" "path" "src/demo.lisp" "rules" "none"))
              (hash (string-right-trim '(#\) #\Newline) (subseq check (+ 5 (search "hash " check))))))
         (multiple-value-bind (text error)
-            (call "edit-replace" "path" "src/demo.lisp" "locator" "defun caller"
+            (edit "op" "replace" "path" "src/demo.lisp" "locator" "defun caller"
                   "code" "(defun caller () (frob 6))" "expected_hash" hash)
           (ok (not error) text)))
       (let ((other (write-project-file root "src/other.lisp" (format nil "(in-package #:demo)~%~%(defun z () 0)~%"))))
         (multiple-value-bind (text error)
-            (call "edit-structure" "op" "move" "path" "src/demo.lisp" "locator" "defun caller"
+            (edit "op" "move" "path" "src/demo.lisp" "locator" "defun caller"
                   "target_path" "src/other.lisp" "target_locator" "defun z"
                   "expected_hash" (file-digest path) "target_expected_hash" (file-digest other))
           (ok (not error) text)
@@ -350,12 +350,12 @@ goes after the closing parens."
         (ok (not error) text)
         (ok (search "src/demo.lisp" text)))
       (ok (not (nth-value 1 (call "source-find-references" "symbol" "demo:frob"))))
-      (ok (not (nth-value 1 (call "edit-insert" "path" "src/demo.lisp" "locator" "defun frob"
+      (ok (not (nth-value 1 (edit "op" "insert" "path" "src/demo.lisp" "locator" "defun frob"
                                   "code" "(defun frob2 () 2)" "dry_run" t))))
       ;; a file the server cached, then deleted: the cache entry is dropped
       (delete-file bad)
       (ok (not (nth-value 1 (call "source-check" "path" "src/demo.lisp"))))
-      (ok (not (nth-value 1 (call "edit-insert" "path" "src/demo.lisp" "locator" "defun frob"
+      (ok (not (nth-value 1 (edit "op" "insert" "path" "src/demo.lisp" "locator" "defun frob"
                                   "code" "(defun frob2 () 2)" "dry_run" t)))))
     ;; a file listed but not readable is named in the note
     (unless (uiop:os-windows-p)
@@ -371,6 +371,189 @@ goes after the closing parens."
                      (ok (search "skipped 1 project file" text) text)
                      (ok (search "other/locked.lisp" text) text))))
           (uiop:run-program (list "chmod" "644" (namestring locked))))))))
+
+;;; edit: a list of operations in one call (0.10.0)
+
+(defparameter *three*
+  (format nil "(in-package #:cl-user)~%~%(defun a () 1)~%~%(defun b () 2)~%~%(defun c () 3)~%"))
+
+(defun project-text (root name)
+  (uiop:read-file-string (merge-pathnames name root)))
+
+(deftest batch-replaces-three-forms
+  (with-project (root)
+    (write-project-file root "three.lisp" *three*)
+    (multiple-value-bind (text error)
+        (edits "three.lisp"
+               '("op" "replace" "locator" "defun a" "code" "(defun a () :one)")
+               '("op" "replace" "locator" "defun b" "code" "(defun b () :two)")
+               '("op" "replace" "locator" "defun c" "code" "(defun c () :three)"))
+      (ok (not error) text)
+      (ok (search (format nil "0 replace \"defun a\" three.lisp~%1 replace \"defun b\" three.lisp~%2 replace \"defun c\" three.lisp~%Wrote three.lisp; new file hash ") text) text)
+      (ok (search "(+3 -3 lines)" text) "one line per file, not per item"))
+    (ok (equal (project-text root "three.lisp")
+               (format nil "(in-package #:cl-user)~%~%(defun a () :one)~%~%(defun b () :two)~%~%(defun c () :three)~%")))))
+
+(deftest batch-items-see-earlier-items
+  (with-project (root)
+    (write-project-file root "three.lisp" *three*)
+    (multiple-value-bind (text error)
+        (edits "three.lisp"
+               '("op" "insert" "locator" "defun a" "code" "(defun a2 () :new)")
+               '("op" "replace" "locator" "defun a2" "code" "(defun a2 () :newer)")
+               '("op" "wrap" "locator" "path:2.3" "head" "progn")
+               '("op" "delete" "locator" "defun c"))
+      (ok (not error) text))
+    (ok (equal (project-text root "three.lisp")
+               (format nil "(in-package #:cl-user)~%~%(defun a () 1)~%~%(defun a2 () (progn :newer))~%~%(defun b () 2)~%")))))
+
+(deftest batch-across-files
+  (with-project (root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (write-project-file root "three.lisp" *three*)
+    (multiple-value-bind (text error)
+        (edits "src/demo.lisp"
+               '("op" "replace" "locator" "defun caller" "code" "(defun caller () (frob 3))")
+               '("op" "replace" "path" "three.lisp" "locator" "defun b" "code" "(defun b () :two)")
+               '("op" "move" "locator" "defun caller" "target_path" "three.lisp" "target_locator" "defun c")
+               '("op" "add-export" "package" "demo" "symbol" "caller"))
+      (ok (not error) text)
+      (ok (search "Wrote src/demo.lisp" text))
+      (ok (search "Wrote three.lisp" text)))
+    (ok (search "(:export #:frob #:caller)" (project-text root "src/demo.lisp")))
+    (ok (not (search "defun caller" (project-text root "src/demo.lisp"))))
+    (ok (search (format nil "(defun b () :two)~%~%(defun c () 3)~%~%(defun caller () (frob 3))")
+                (project-text root "three.lisp")))))
+
+(deftest batch-failure-writes-nothing
+  (with-project (root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (write-project-file root "three.lisp" *three*)
+    (multiple-value-bind (text error)
+        (edits "three.lisp"
+               '("op" "replace" "locator" "defun a" "code" "(defun a () :one)")
+               '("op" "replace" "path" "src/demo.lisp" "locator" "defun caller" "code" "(defun caller () 0)")
+               '("op" "replace" "locator" "defun nope" "code" "(defun nope ())")
+               '("op" "delete" "locator" "defun b"))
+      (ok error)
+      (ok (search "edits[2] replace \"defun nope\": No form matches" text) text)
+      (ok (search "\"defun a\"  path:1" text) "the usual retry information"))
+    (ok (equal (project-text root "three.lisp") *three*))
+    (ok (equal (project-text root "src/demo.lisp") *demo*))
+    (multiple-value-bind (text error)
+        (edits "three.lisp"
+               '("op" "replace" "locator" "defun a" "code" "(defun a () :one)")
+               '("op" "replace" "locator" "defun b" "code" "(defun b () (oops)"))
+      (ok error)
+      (ok (search "edits[1]" text) text)
+      (ok (search "balanced" text) text))
+    (ok (equal (project-text root "three.lisp") *three*))
+    (ok (signals (edits "three.lisp" '("op" "twist" "locator" "defun a")) 'mcp:mcp-error) "op is an enum")
+    (multiple-value-bind (text error) (call "edit" "path" "three.lisp" "edits" #())
+      (ok error)
+      (ok (search "list of {\"op\"" text) text))))
+
+(deftest batch-stale-hash
+  (with-project (root)
+    (write-project-file root "three.lisp" *three*)
+    (let ((hash (lisp-source-protocol:text-hash *three*)))
+      ;; checked once per file, against the file before the call: a later
+      ;; item's hash is still the file's hash on disk
+      (multiple-value-bind (text error)
+          (edits "three.lisp"
+                 (list "op" "replace" "locator" "defun a" "code" "(defun a () :one)" "expected_hash" hash)
+                 (list "op" "replace" "locator" "defun b" "code" "(defun b () :two)" "expected_hash" hash))
+        (ok (not error) text))
+      ;; now stale: the retry info comes back, nothing is written
+      (multiple-value-bind (text error)
+          (edits "three.lisp"
+                 '("op" "replace" "locator" "defun c" "code" "(defun c () :three)")
+                 (list "op" "replace" "locator" "defun a" "code" "(defun a () 1)" "expected_hash" hash))
+        (ok error)
+        (ok (search "edits[1] replace \"defun a\"" text) text)
+        (ok (search "changed since it was read" text) text)
+        (ok (search "The form now reads (path:1)" text) text)
+        (ok (search (format nil "retry with expected_hash ~A"
+                            (lisp-source-protocol:text-hash (project-text root "three.lisp")))
+                    text)
+            text)
+        (ok (search "Nothing was written." text)))
+      (ok (search "(defun c () 3)" (project-text root "three.lisp"))))))
+
+(deftest batch-dry-run-shows-one-diff-per-file
+  (with-project (root)
+    (write-project-file root "three.lisp" *three*)
+    (let ((text (edits "three.lisp" :dry-run t
+                       '("op" "replace" "locator" "defun a" "code" "(defun a () :one)")
+                       '("op" "replace" "locator" "defun c" "code" "(defun c () :three)")
+                       '("op" "new-file" "path" "fresh.lisp" "code" "(defun fresh () t)"))))
+      (ok (search "Dry run, nothing written to three.lisp" text) text)
+      (ok (not (search "--- a/three.lisp" text :start2 (1+ (search "--- a/three.lisp" text)))) "one combined diff")
+      (ok (search "+(defun a () :one)" text))
+      (ok (search "+(defun c () :three)" text))
+      (ok (search "Dry run, nothing written to fresh.lisp (new)" text))
+      (ok (search "+(defun fresh () t)" text)))
+    (ok (equal (project-text root "three.lisp") *three*))
+    (ok (not (probe-file (merge-pathnames "fresh.lisp" root))))))
+
+(deftest batch-structure-ops
+  (with-project (root)
+    (write-project-file root "s.lisp" (format nil "(defun f () (a (b c) d))~%~%(defun g (x) (list x))~%"))
+    (multiple-value-bind (text error)
+        (edits "s.lisp"
+               '("op" "slurp" "locator" "path:0.3.1")
+               '("op" "splice" "locator" "path:0.3.1")
+               '("op" "transpose" "locator" "path:0.3.1")
+               '("op" "wrap" "locator" "path:1.3" "head" "when x")
+               '("op" "raise" "locator" "path:1.3.2")
+               '("op" "rename-symbol" "symbol" "cl-user::g" "new_name" "gee"))
+      (ok (not error) text)
+      (ok (search "5 rename-symbol cl-user::g → gee: 1 file" text) text))
+    (ok (equal (project-text root "s.lisp")
+               (format nil "(defun f () (a c b d))~%~%(defun gee (x) (list x))~%")))))
+
+(deftest batch-new-files
+  (with-project (root)
+    (multiple-value-bind (text error)
+        (edits "src/one.lisp"
+               '("op" "new-file" "code" "(in-package #:cl-user)")
+               (list "op" "new-file" "path" "src/two.lisp" "code" (format nil "(in-package #:cl-user)~%~%(defun two () 2)"))
+               '("op" "insert" "locator" "path:0" "code" "(defun one () 1)")
+               '("op" "replace" "path" "src/two.lisp" "locator" "defun two" "code" "(defun two () (one))"))
+      (ok (not error) text)
+      (ok (search "Wrote src/one.lisp (new)" text)))
+    (ok (equal (project-text root "src/one.lisp") (format nil "(in-package #:cl-user)~%~%(defun one () 1)~%")))
+    (ok (equal (project-text root "src/two.lisp") (format nil "(in-package #:cl-user)~%~%(defun two () (one))~%")))
+    (multiple-value-bind (text error)
+        (edits "src/three.lisp"
+               '("op" "new-file" "code" "(x)")
+               '("op" "new-file" "path" "src/one.lisp" "code" "(y)"))
+      (ok error)
+      (ok (search "edits[1]" text))
+      (ok (search "exists; edit it instead" text)))
+    (ok (not (probe-file (merge-pathnames "src/three.lisp" root))) "nothing created")))
+
+(defun big-file-text (forms)
+  "About 4 lines per form: FORMS defuns, each with a docstring and a LET."
+  (with-output-to-string (s)
+    (format s "(in-package #:cl-user)~%")
+    (dotimes (i forms)
+      (format s "~%(defun big-~D (x)~%  \"Form ~D.\"~%  (let ((y (* x ~D)))~%    (+ x y)))~%" i i i))))
+
+(deftest batch-on-a-big-file
+  (with-project (root)
+    (write-project-file root "big.lisp" (big-file-text 2400))
+    (let* ((start (get-internal-real-time))
+           (text (edits "big.lisp"
+                        '("op" "replace" "locator" "defun big-10" "code" "(defun big-10 (x) :ten)")
+                        '("op" "replace" "locator" "defun big-1200" "code" "(defun big-1200 (x) :mid)")
+                        '("op" "replace" "locator" "defun big-2390" "code" "(defun big-2390 (x) :end)")))
+           (ms (round (* 1000 (- (get-internal-real-time) start)) internal-time-units-per-second)))
+      (ok (search "Wrote big.lisp" text) text)
+      (ok (search "(+3 -12 lines)" text) text)
+      (ok (< ms 30000) (format nil "3 replaces on a ~D-line file in ~D ms"
+                               (count #\Newline (project-text root "big.lisp")) ms))
+      (ok (search "(defun big-1200 (x) :mid)" (project-text root "big.lisp"))))))
 
 (deftest file-vanishes-between-listing-and-reading
   ;; #32 (1): the listing still names a file another process just deleted

@@ -7,7 +7,8 @@
       (dolist (tool tools)
         (ok (<= (length (mcp:mcp-tool-description tool)) 120)
             (format nil "~A: ~D chars" (mcp:mcp-tool-name tool) (length (mcp:mcp-tool-description tool))))))
-    (ok (< (length (mcp:mcp-server-instructions *server*)) 1900))))
+    ;; 0.10.0: the edit op table moved here from seven tool schemas
+    (ok (< (length (mcp:mcp-server-instructions *server*)) 2350))))
 
 (deftest job-arguments-key
   (let ((a (mcp:json-object "code" "(f)" "timeout" 5 "package" "X"))

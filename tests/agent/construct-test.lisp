@@ -63,7 +63,7 @@
       (ok (member "repl-eval" names :test #'string=))
       (ok (member "source-read" names :test #'string=))
       (ok (member "debug-backtrace" names :test #'string=))
-      (dolist (n '("edit-replace" "edit-new-file" "repl-spawn" "repl-compile" "repl-load-system"
+      (dolist (n '("edit" "repl-spawn" "repl-compile" "repl-load-system"
                    "repl-run-tests" "debug-invoke-restart" "debug-step" "inspect-action" "job-cancel"))
         (ok (not (member n names :test #'string=)) n)))))
 
@@ -89,7 +89,7 @@
            (props (gethash "properties" (llm:llm-tool-parameters read))))
       (ok (null (gethash "live" props)) "no image group: no image arguments, as over MCP")))
   (with-tools (tools root :mode :observe) '()
-    (ok (not (a:tool-executable-p tools "edit-replace")))
+    (ok (not (a:tool-executable-p tools "edit")))
     (ok (a:tool-executable-p tools "repl-eval"))))
 
 (deftest static-calls-match-the-mcp-server
@@ -113,8 +113,8 @@
 
 (deftest static-edit-writes-the-file
   (with-tools (tools root) `(("demo.lisp" ,+demo+))
-    (ok (stringp (tool tools "edit-replace" "path" "demo.lisp" "locator" "defun half"
-                       "code" "(defun half (x) (/ x 2.0))")))
+    (ok (stringp (apply #'tool tools "edit" (edit-kv "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                                                     "code" "(defun half (x) (/ x 2.0))"))))
     (ok (has "(/ x 2.0)" (read-project-file root "demo.lisp")))
     (ok (has "(defun quarter" (read-project-file root "demo.lisp")))))
 

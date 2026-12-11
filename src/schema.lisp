@@ -3,21 +3,23 @@
 ;;; JSON Schema for tool inputs, and argument access.
 
 (defun input-schema (&rest properties)
-  "PROPERTIES: (name type description &key required enum default). A NIL
-description is left out: the server instructions explain the common arguments."
+  "PROPERTIES: (name type description &key required enum default items). A NIL
+description is left out: the server instructions explain the common arguments.
+ITEMS is the schema of an array's elements."
   (let ((props (make-hash-table :test #'equal))
         (required-names '()))
     (dolist (p properties)
-      (destructuring-bind (name type description &key required enum default) p
+      (destructuring-bind (name type description &key required enum default items) p
         (setf (gethash name props)
               (mcp:json-object "type" type
-                               "description" (or description :omit)
-                               "enum" (if enum (coerce enum 'vector) :omit)
-                               "default" (if default default :omit)))
+                "description" (or description :omit)
+                "enum" (if enum (coerce enum 'vector) :omit)
+                "default" (if default default :omit)
+                "items" (or items :omit)))
         (when required (push name required-names))))
     (mcp:json-object "type" "object"
-                     "properties" props
-                     "required" (if required-names (coerce (nreverse required-names) 'vector) :omit))))
+      "properties" props
+      "required" (if required-names (coerce (nreverse required-names) 'vector) :omit))))
 
 (defun schema-without (schema names)
   "A copy of SCHEMA without the properties NAMES (SCHEMA is not changed)."

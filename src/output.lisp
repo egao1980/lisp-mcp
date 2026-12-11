@@ -11,7 +11,7 @@
   "Verbose calls may return this many times the output limits.")
 
 (defparameter *verbose-tool-prefixes*
-  '("edit-" "repl-eval" "repl-compile" "repl-load-system" "repl-run-tests"
+  '("edit" "repl-eval" "repl-compile" "repl-load-system" "repl-run-tests"
     "debug-" "inspect")
   "Tools whose output has a terse and a verbose form; they get the verbose
 argument (the others would only pay for it in the tool list).")
