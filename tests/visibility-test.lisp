@@ -216,3 +216,125 @@
                           (ok (> (generation) g1) "list_changed after repl-disconnect"))
                         (ok (equal before (names)) "back to the first list")))
                  (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10))))))))
+
+;;; 0.14.2 (#66): an image that dies drops its tools from the list at once;
+;;; repl-list shows it dead until repl-disconnect.
+
+(defmacro with-list-changes ((var) &body body)
+  "Run BODY with (VAR) giving the notifications/tools/list_changed *SERVER*
+sent so far, from any thread (an image's reader thread sends them)."
+  (let ((count (gensym "COUNT")) (lock (gensym "LOCK")))
+    `(let ((,count 0) (,lock (bt2:make-lock :name "list changes")))
+       (setf (mcp:mcp-server-notifier *server*)
+             (lambda (method params)
+               (declare (ignore params))
+               (when (equal method "notifications/tools/list_changed")
+                 (bt2:with-lock-held (,lock) (incf ,count)))))
+       (flet ((,var () (bt2:with-lock-held (,lock) ,count)))
+         ,@body))))
+
+(defun image-pid (text)
+  "The pid repl-spawn or repl-list TEXT shows."
+  (let ((at (search "pid " text)))
+    (and at (parse-integer text :start (+ at 4) :junk-allowed t))))
+
+(defun kill-pid (pid)
+  "Kill process PID from outside, as a crash or an OOM killer would."
+  (let ((process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                (process-backend-uiop:use-uiop-process-backend))))
+    (process-protocol:run (if (uiop:os-windows-p)
+                              (list "taskkill" "/F" "/PID" (princ-to-string pid))
+                              (list "kill" "-9" (princ-to-string pid)))
+                          :output :string :error-output :string :timeout 30)))
+
+(defclass dying-connection (fake-connection)
+  ((alive :initform t :accessor dying-alive))
+  (:documentation "A fake whose next eval finds the image gone (no :CLOSED event)."))
+
+(defmethod repl-protocol:repl-connected-p ((c dying-connection)) (dying-alive c))
+
+(defmethod repl-protocol:repl-eval ((c dying-connection) string &key &allow-other-keys)
+  (declare (ignore string))
+  (setf (dying-alive c) nil)
+  (error 'repl-protocol:repl-connection-error :message "the image went away"))
+
+(deftest dead-connection-by-event-and-by-failed-call
+  (with-project (root)
+    (with-list-changes (sent)
+      ;; :CLOSED from the connection's reader
+      (add-fake :lisp "lisp")
+      (let ((conn (lisp-mcp::find-connection "lisp")) (before (sent)))
+        (ok (listed-p "repl-run-tests"))
+        (funcall (repl-protocol:repl-event-listener conn) :closed "the image exited")
+        (ok (= (1+ before) (sent)) ":closed: list_changed")
+        (ok (not (listed-p "repl-run-tests")) "its tools leave the list")
+        (funcall (repl-protocol:repl-event-listener conn) :closed "again")
+        (ok (= (1+ before) (sent)) "once")
+        (ok (search "lisp: DEAD: the image exited" (call "repl-list")))
+        (ok (not (nth-value 1 (call "repl-disconnect" "connection" "lisp"))) "repl-disconnect is clean")
+        (ok (search "No connections" (call "repl-list")))
+        (ok (= (1+ before) (sent)) "its disconnect changes nothing more"))
+      ;; a call that fails with REPL-CONNECTION-ERROR, no event
+      (lisp-mcp::add-connection "py" (make-instance 'dying-connection :language :python
+                                                                      :capabilities '(:eval :output)))
+      (ok (listed-p "repl-eval"))
+      (let ((before (sent)))
+        (multiple-value-bind (text error) (call "repl-eval" "code" "1")
+          (ok error)
+          (ok (search "the image went away" text)))
+        (ok (= (1+ before) (sent)) "failed call: list_changed")
+        (ok (not (listed-p "repl-eval")))
+        (ok (search "py: DEAD: " (call "repl-list")))
+        (ok (not (nth-value 1 (call "repl-disconnect"))))
+        (ok (search "No connections" (call "repl-list")))))))
+
+(deftest killed-image-leaves-the-list
+  (with-project (root)
+    (with-list-changes (sent)
+      (let ((text (call "repl-spawn")))
+        (ok (search "SBCL" text))
+        (let ((pid (image-pid text)) (before (sent)))
+          (ok (listed-p "repl-run-tests"))
+          (ok pid "repl-spawn shows the pid")
+          (unwind-protect
+               (progn
+                 (kill-pid pid)
+                 (ok (wait-for (lambda () (> (sent) before)) :seconds 30) "list_changed within 30 s")
+                 (ok (not (listed-p "repl-run-tests")) "its tools leave the list")
+                 (ok (search "DEAD: " (call "repl-list")) "repl-list shows it dead"))
+            (multiple-value-bind (text error) (call "repl-disconnect")
+              (ok (not error) "repl-disconnect is clean")
+              (ok (search "Disconnected" text))))
+          (ok (search "No connections" (call "repl-list"))))))))
+
+(deftest killed-image-leaves-the-list-over-stdio
+  (with-project (root)
+    (let ((command (server-child-command root))
+          (log (merge-pathnames "server-stderr.log" root)))
+      (if (null command)
+          (skip "this Lisp cannot start itself (current-lisp-command)")
+          (let ((client (mcp:mcp-connect :backend (mcp-backend-stdio:make-stdio-mcp-backend)
+                                         :command command :directory root :error-output log
+                                         :era :legacy :name "lisp-mcp-test"))
+                (done nil))
+            (unwind-protect
+                 (flet ((names () (mapcar #'mcp:mcp-tool-name (mcp:list-tools client :timeout 120)))
+                        (generation () (mcp:mcp-client-tools-generation client))
+                        (caller () (client-caller client)))
+                   (mcp:mcp-initialize client)
+                   (let* ((text (funcall (caller) "repl-spawn"))
+                          (pid (image-pid text)))
+                     (ok (search "SBCL" text))
+                     (ok pid)
+                     (ok (wait-for (lambda () (member "repl-run-tests" (names) :test #'string=)) :seconds 30))
+                     (let ((g (generation)))
+                       (kill-pid pid)
+                       (ok (wait-for (lambda () (> (generation) g)) :seconds 30) "list_changed within 30 s")
+                       (ok (not (member "repl-run-tests" (names) :test #'string=)) "its tools leave the list")
+                       (ok (search "DEAD: " (funcall (caller) "repl-list")))
+                       (ok (not (nth-value 1 (funcall (caller) "repl-disconnect"))) "repl-disconnect is clean")
+                       (ok (search "No connections" (funcall (caller) "repl-list")))))
+                   (setf done t))
+              (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10)
+              (unless done
+                (format t "~&    [server] stderr tail:~%~A~%" (log-tail log)))))))))

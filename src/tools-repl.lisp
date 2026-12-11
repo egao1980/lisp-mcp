@@ -214,8 +214,11 @@ root: a Lisp image (SPAWN-IMAGE-FOR-ROOT), or another runtime's interpreter
             (format s "No connections. Use repl-spawn or repl-connect.~%")
             (maphash (lambda (name c)
                        (format s "~:[ ~;*~]~A" (equal name default)
-                               (if (repl:repl-connected-p c) (render-connection name c)
-                                   (format nil "~A: closed~%" name))))
+                               (alexandria:if-let ((dead (connection-dead-reason name)))
+                                 ;; #66: the image ended it; kept until repl-disconnect
+                                 (format nil "~A: DEAD: ~A. Its tools are hidden; repl-disconnect removes it.~%" name dead)
+                                 (if (repl:repl-connected-p c) (render-connection name c)
+                                     (format nil "~A: closed~%" name)))))
                      (state-connections *state*))))
       (alexandria:when-let ((hidden (hidden-tool-names)))
         (format s "Hidden until a connection can run them: ~{~A~^, ~}.~%" hidden)))))

@@ -51,15 +51,18 @@ or a list whose &BODY marks the body."
   ;; re-apply on the next edit
   (setf (cache-indentation-generation (state-cache)) -1))
 
-(defun connection-listener (name)
-  "Event listener for connection NAME: turns image events into MCP notifications
+(defun connection-listener (name &optional conn)
+  "Event listener for connection NAME (CONN): turns image events into MCP notifications
 (only when the server offers an image group; indentation hints are kept anyway).
 Trace entries are kept for the connection's next result (TAKE-TRACE): a traced
-run can send thousands, too many for a log message each."
+run can send thousands, too many for a log message each. :CLOSED (the image
+ended the connection, #66) marks it dead (CONNECTION-DIED) in any case."
   (let* ((server *server*) (state *state*)
          (notify (image-tools-p :state state)))
     (lambda (kind data)
       (let ((*server* server) (*state* state))
+        (when (and (eq kind :closed) conn)
+          (connection-died name conn data :state state))
         (case (if (or notify (eq kind :indentation)) kind :ignored)
           (:output
            (when server (mcp:notify-resources-updated server (output-uri name)))
@@ -81,7 +84,7 @@ run can send thousands, too many for a log message each."
           (funcall hook name kind data))))))
 
 (defun watch-connection (name conn)
-  (setf (repl:repl-event-listener conn) (connection-listener name))
+  (setf (repl:repl-event-listener conn) (connection-listener name conn))
   conn)
 
 ;;; Indentation for edits: the standard table, the image's hints, then the

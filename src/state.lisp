@@ -183,6 +183,9 @@ has ended. Set by LISP-MCP/AGENT:MAKE-LISP-TOOLS (H4b image events).")
    (connection-facts :initform (make-hash-table :test #'equal) :reader state-connection-facts
                      :documentation "Connection name → the visibility facts it asserted.")
    (visibility-lock :initform (bt2:make-lock :name "lisp-mcp tool visibility") :reader state-visibility-lock)
+   (dead :initform (make-hash-table :test #'equal) :reader state-dead
+         :documentation "0.14.2 (#66): connection name → why the image ended it (it exited,
+its socket closed). Kept, and shown by repl-list, until repl-disconnect.")
    (server :initform nil :accessor state-server
            :documentation "The MCP-SERVER serving this state, told when its tool list changes; NIL for an agent tool source.")
    (lock :initform (bt2:make-lock :name "lisp-mcp state") :reader state-lock))
@@ -267,6 +270,7 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION)."
     (remhash name (state-connections state))
     (remhash name (state-languages state))
     (remhash name (state-traces state))
+    (remhash name (state-dead state))
     (when (equal (state-default-connection state) name)
       (setf (state-default-connection state)
             (loop for k being the hash-keys of (state-connections state) return k))))
