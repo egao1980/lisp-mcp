@@ -185,7 +185,7 @@
 
 ;;; Over stdio against the real server (MAIN in a child Lisp): the client
 ;;; sees list_changed and a new list after repl-spawn and repl-disconnect.
-(deftest list-changed-over-stdio
+(defun check-list-changed-over-stdio ()
   (with-project (root)
     (let ((command (server-child-command root))
           (shell (shell-program))
@@ -215,7 +215,15 @@
                           (settle g1)
                           (ok (> (generation) g1) "list_changed after repl-disconnect"))
                         (ok (equal before (names)) "back to the first list")))
-                 (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10))))))))
+                 ;; #74: a server that ended before the close: how, and its stderr
+                 (let* ((process (mcp-backend-stdio:stdio-mcp-client-process client))
+                        (exit (and process (ignore-errors (process-protocol:wait process :timeout 0.5)))))
+                   (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10)
+                   (when exit
+                     (format t "~&    [server] exited early (~S); stderr tail:~%~A~%" exit (log-tail log 40)))))))))))
+
+(deftest list-changed-over-stdio
+  (check-list-changed-over-stdio))
 
 ;;; 0.14.2 (#66): an image that dies drops its tools from the list at once;
 ;;; repl-list shows it dead until repl-disconnect.
