@@ -188,6 +188,8 @@ Image output and debugger entries are also sent as log messages (`notifications/
 
 **Interactive restarts (0.9.1, repl-protocol 0.5.0).** A restart that prompts (SBCL's `USE-VALUE` on an undefined function) no longer hangs: on Swank the prompt reads end of file (a level-2 debugger), on Slynk it reads NIL. To give a value, call `(invoke-restart 'use-value …)` with `debug-eval-in-frame`. lisp-source-protocol 0.2.10 makes an overflowing number (`1d999`) a reader error on its token.
 
+**Eval in a debugger's thread (0.16.0, repl-protocol 0.8.0).** The debugger report names its thread: `DEBUGGER level 1 (thread 5): …`. `repl-eval` with `thread: 5` runs the code in that thread, inside the pending debugger, with its dynamic bindings; the debugger stays. Use it where `debug-eval-in-frame` cannot see a binding. Swank and Slynk only; ignored with `channel`.
+
 **One bad file does not fail the others (0.9.0).** Project-wide scans (the package model for lint, find-definitions, find-references, indentation) skip a project file that was deleted after the listing or cannot be read (a float token that overflows, no permission), and `source-check` / `source-find-*` add a note naming it.
 
 **macOS (0.9.0).** `main` and `roswell/lisp-mcp.ros` clear the Mach task exception ports an editor with a crash reporter (Zed) hands its children, so SBCL's `brk` traps reach it as signals and the server does not spin; spawned images inherit the cleared ports.

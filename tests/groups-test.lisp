@@ -91,7 +91,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
   ;; size budget per group, in bytes of the tools/list response
   ;; 0.8.0: repl 6500 → 7600 (the other runtimes)
   ;; 0.10.0: edit 3800 → 1300 (seven edit tools, 3280 bytes → one, 1269)
-  (loop for (group budget) in '(("source" 2000) ("edit" 1300) ("output" 600) ("repl" 7600)
+  ;; 0.16.0: repl 7600 → 7650 (repl-eval's thread)
+  (loop for (group budget) in '(("source" 2000) ("edit" 1300) ("output" 600) ("repl" 7650)
                                 ("debug" 3000) ("inspect" 2300) ("jobs" 1000))
         do (multiple-value-bind (instructions names bytes) (stdio-catalog group)
              (ok names)
@@ -111,7 +112,8 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     ;; token / url, `context` next to `package`)
     ;; 0.10.0: 18707 → 16516 with one edit tool
     ;; 0.15.0: +40 for repl-spawn's directory (#71)
-    (ok (<= bytes 16650) (format nil "catalog ~D bytes" bytes))
+    ;; 0.16.0: +80 for repl-eval's thread (repl-protocol 0.8.0)
+    (ok (<= bytes 16740) (format nil "catalog ~D bytes" bytes))
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
     ;; 0.8.0: +150 for the runtimes and `context`
     ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
