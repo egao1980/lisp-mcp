@@ -49,6 +49,27 @@
            (ok (search "LIST" (call "repl-arglist" "symbol" "mapcar") :test #'char-equal)))
       (call "repl-disconnect"))))
 
+;;; 0.16.0 (repl-protocol 0.8.0): repl-eval with thread runs inside a pending
+;;; debugger, with that thread's dynamic bindings; the debugger stays.
+(deftest eval-in-debugger-thread
+  (with-project (root)
+    (call "repl-spawn")
+    (unwind-protect
+         (progn
+           (call "repl-eval" "code" "(defvar *probe* :global)")
+           (let* ((debug (call "repl-eval" "code" "(let ((*probe* :bound)) (error \"boom\"))"))
+                  (at (search "(thread " debug))
+                  (thread (and at (parse-integer debug :start (+ at 8) :junk-allowed t))))
+             (ok (search "DEBUGGER level 1" debug))
+             (ok (integerp thread) "the debugger report names its thread")
+             (ok (search (format nil "(thread ~D)" thread) (call "debug-state")) "debug-state too")
+             (ok (search "=> :BOUND" (call "repl-eval" "code" "*probe*" "thread" thread))
+                 "eval in that thread sees its binding")
+             (ok (search "=> :GLOBAL" (call "repl-eval" "code" "*probe*")) "a new thread does not")
+             (ok (search "DEBUGGER level 1" (call "debug-state")) "the debugger stays")
+             (ok (search "Aborted" (call "debug-invoke-restart" "restart" 0)))))
+      (call "repl-disconnect"))))
+
 ;;; 0.8.0: what a Lisp image says about itself, `context`, and trace.
 (deftest lisp-image-capabilities-context-and-trace
   (with-project (root)

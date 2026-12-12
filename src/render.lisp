@@ -135,8 +135,9 @@ debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhe
 (defun render-debugger (state)
   (when *job-debugger* (setf (car *job-debugger*) state))
   (with-text (s)
-    (format s "DEBUGGER level ~D~:[~*~; (thread ~A)~]: ~A~@[ [~A]~]~%Restarts:~%"
-            (repl:debugger-state-level state) *verbose* (repl:debugger-state-thread state)
+    ;; the thread id is always shown: repl-eval's thread takes it (repl-protocol 0.8.0)
+    (format s "DEBUGGER level ~D~@[ (thread ~A)~]: ~A~@[ [~A]~]~%Restarts:~%"
+            (repl:debugger-state-level state) (repl:debugger-state-thread state)
             (repl:debugger-state-condition state) (repl:debugger-state-condition-type state))
     (dolist (r (repl:debugger-state-restarts state))
       (format s "  ~D: [~A] ~A~%" (repl:restart-info-index r) (repl:restart-info-name r)
@@ -148,7 +149,7 @@ debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhe
       (dolist (f (subseq frames 0 shown))
         (format s "  ~D: ~A~%" (repl:frame-info-index f) (repl:frame-info-description f))))
     (when *verbose*
-      (format s "Next: debug-invoke-restart, debug-frame-locals, debug-eval-in-frame, inspect-condition.~%"))))
+      (format s "Next: debug-invoke-restart, debug-frame-locals, debug-eval-in-frame (or repl-eval with thread), inspect-condition.~%"))))
 
 (defun strip-ansi (text)
   "TEXT without ANSI CSI escape sequences (Rove colours its report)."

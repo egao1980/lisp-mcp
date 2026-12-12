@@ -1,12 +1,12 @@
 (defsystem "lisp-mcp"
-  :version "0.15.3"
+  :version "0.16.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.4.5")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.6.0")
+               (:version "repl-protocol" "0.8.0")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.0")
@@ -54,7 +54,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.15.3"
+  :version "0.16.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"

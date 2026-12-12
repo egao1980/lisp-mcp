@@ -273,14 +273,18 @@ attached image keeps running. → CONN"
     (args :description "Evaluate code in the session: values and output, or the debugger state."
           :kind :write :needs (repl:repl-eval))
     (input-schema +code+ +package+ +context+ +connection+
-                  '("channel" "string" "Slynk channel (repl-channel-open)"))
-  (let ((channel (arg-string args "channel")))
+                  '("channel" "string" "Slynk channel (repl-channel-open)")
+                  '("thread" "integer" "Image thread id, e.g. a debugger's: eval inside it"))
+  (let ((channel (arg-string args "channel"))
+        (thread (arg-int args "thread")))
     (if channel
         (render-eval (repl:repl-channel-eval (find-channel channel) (require-arg args "code")
                                              :timeout (timeout args)))
         (with-trace args
+          ;; repl-protocol 0.8.0: :thread runs the request in that image thread
           (render-eval (apply #'repl:repl-eval (conn args) (require-arg args "code")
-                              :timeout (timeout args) (context-keys args)))))))
+                              :timeout (timeout args)
+                              (append (and thread (list :thread thread)) (context-keys args))))))))
 
 (define-tool "repl-channel-open"
     (args :description "Open a Slynk REPL (own thread, package, #v history) for repl-eval's channel."
