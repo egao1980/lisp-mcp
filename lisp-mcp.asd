@@ -1,12 +1,12 @@
 (defsystem "lisp-mcp"
-  :version "0.19.3"
+  :version "0.20.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.4.6")
+               (:version "lisp-source-protocol" "0.4.7")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.11.2")
+               (:version "repl-protocol" "0.12.2")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.1")
@@ -42,6 +42,7 @@
                (:file "notify")
                (:file "tools-source")
                (:file "tools-edit")
+               (:file "inspectors")
                (:file "tools-repl")
                (:file "output")
                (:file "jobs")
@@ -58,13 +59,13 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.19.3"
+  :version "0.20.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
   ;; the static layer only: no MCP, Swank or HTTP, so a CI step loads little
   :depends-on ("alexandria"
-               (:version "lisp-source-protocol" "0.4.6")
+               (:version "lisp-source-protocol" "0.4.7")
                (:version "diff-protocol" "0.4.0")
                (:version "cl-stack-pathlib" "0.10.3")
                (:version "json-protocol" "0.2.0")

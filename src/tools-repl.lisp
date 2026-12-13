@@ -475,8 +475,7 @@ attached image keeps running. → CONN"
                   (context-keys args))))
     (if (typep v 'repl:debugger-state)
         (render-debugger v)
-        ;; Swank's pprint result starts and ends with newlines
-        (format nil "=> ~A~%" (string-trim '(#\Newline #\Space) (princ-to-string v))))))
+        (format nil "=> ~A~%" v))))
 
 (define-tool "debug-invoke-restart"
     (args :description "Invoke a restart by index; returns values, abort or a new debugger level."
@@ -516,8 +515,11 @@ attached image keeps running. → CONN"
           :kind :write :needs (:channels :inspect))
     (input-schema '("channel" "string" nil :required t) '("entry" "integer" nil :required t)
                   '("index" "integer" "Default 0"))
-  (render-inspector (repl:repl-channel-inspect (find-channel (require-arg args "channel"))
-                                               (arg-int args "entry") (arg-int args "index" 0))))
+  (let* ((channel (find-channel (require-arg args "channel")))
+         (entry (arg-int args "entry"))
+         (index (arg-int args "index" 0)))
+    (render-opened (repl:repl-channel-connection channel)
+                   (lambda () (repl:repl-channel-inspect channel entry index)))))
 
 (define-tool "debug-return-from-frame" (args :description "Return a value (code) from a frame." :kind :write :needs (repl:repl-return-from-frame))
     (input-schema '("frame" "integer" nil :required t) +code+ +connection+)
@@ -529,6 +531,13 @@ attached image keeps running. → CONN"
 
 ;;; Inspector
 
+(defparameter +inspector+ '("inspector" "string" "Handle from inspect (i3)"))
+
+(defun render-opened (conn root)
+  "Open a view with ROOT (#109) and render it with its handle."
+  (multiple-value-bind (view handle) (open-inspector conn root)
+    (render-inspector view (and handle (inspector-handle-id handle)))))
+
 (define-tool "inspect"
     (args :description "Inspect a value: code to evaluate, or a result id from repl-eval."
           :kind :write :needs (repl:repl-inspect))
@@ -536,28 +545,39 @@ attached image keeps running. → CONN"
                   '("result" "integer" "repl-eval result id")
                   '("index" "integer" "Value of it (default 0)") +package+ +context+ +connection+)
   (let ((c (conn args)))
-    (render-inspector
+    (render-opened
+     c
      (cond ((arg-int args "result")
-            (repl:repl-inspect-result c (make-instance 'repl:eval-result :id (arg-int args "result"))
-                                      (arg-int args "index" 0)))
-           ((arg-string args "code") (apply #'repl:repl-inspect c (arg-string args "code") (context-keys args)))
+            (let ((result (make-instance 'repl:eval-result :id (arg-int args "result")))
+                  (index (arg-int args "index" 0)))
+              (lambda () (repl:repl-inspect-result c result index))))
+           ((arg-string args "code") (inspect-code-root c (arg-string args "code") (context-keys args)))
            (t (error 'bad-argument :message "Give code or result"))))))
 
 (define-tool "inspect-part" (args :description "Inspect part n of the current inspector view." :needs (repl:repl-inspect-part))
-    (input-schema '("index" "integer" nil :required t) +connection+)
-  (render-inspector (repl:repl-inspect-part (conn args) (arg-int args "index"))))
+    (input-schema '("index" "integer" nil :required t) +inspector+ +connection+)
+  (multiple-value-bind (view handle)
+      (inspector-step (conn args) (arg-string args "inspector") :part (arg-int args "index"))
+    (render-inspector view handle)))
 
 (define-tool "inspect-action" (args :description "Run action n of the current inspector view." :kind :write :needs (repl:repl-inspector-action))
-    (input-schema '("index" "integer" nil :required t) +connection+)
-  (render-inspector (repl:repl-inspector-action (conn args) (arg-int args "index"))))
+    (input-schema '("index" "integer" nil :required t) +inspector+ +connection+)
+  (multiple-value-bind (view handle)
+      (inspector-step (conn args) (arg-string args "inspector") :action (arg-int args "index"))
+    (render-inspector view handle)))
 
-(define-tool "inspect-back" (args :description "Back to the previous inspector view." :needs (repl:repl-inspector-pop)) (input-schema +connection+)
-  (let ((v (repl:repl-inspector-pop (conn args))))
-    (if v (render-inspector v) (format nil "At the first view~%"))))
+(define-tool "inspect-back" (args :description "Back to the previous inspector view." :needs (repl:repl-inspector-pop))
+    (input-schema +inspector+ +connection+)
+  (multiple-value-bind (view handle) (inspector-step (conn args) (arg-string args "inspector") :back)
+    (if view (render-inspector view handle) (format nil "At the first view~%"))))
 
 (define-tool "inspect-condition" (args :description "Inspect the condition of the innermost debugger level." :needs (repl:repl-inspect-condition)) (input-schema +connection+)
-  (render-inspector (repl:repl-inspect-condition (conn args))))
+  (let ((c (conn args)))
+    (render-opened c (lambda () (repl:repl-inspect-condition c)))))
 
 (define-tool "inspect-frame-var" (args :description "Inspect a frame local (var: index from debug-frame-locals)." :needs (repl:repl-inspect-frame-var))
     (input-schema '("frame" "integer" nil :required t) '("var" "integer" nil :required t) +connection+)
-  (render-inspector (repl:repl-inspect-frame-var (conn args) (arg-int args "frame") (arg-int args "var"))))
+  (let ((c (conn args))
+        (frame (arg-int args "frame"))
+        (var (arg-int args "var")))
+    (render-opened c (lambda () (repl:repl-inspect-frame-var c frame var)))))

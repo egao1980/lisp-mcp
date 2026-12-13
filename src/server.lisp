@@ -11,7 +11,7 @@ LIVE (separate process): repl-spawn (SBCL with Swank/Slynk; or backend python, n
     (:debug "
 DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals, debug-eval-in-frame, debug-step, then debug-invoke-restart.")
     (:inspect "
-INSPECT: inspect (code or result id), inspect-part.")
+INSPECT: inspect (code, result id) → iN; inspect-part {inspector: iN}.")
     (:jobs "
 JOBS: a call past its timeout (seconds) keeps running as job jN: do not start it again; wait for the log message, job-status or job-wait; job-cancel interrupts it.")
     (:output "

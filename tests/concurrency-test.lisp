@@ -115,6 +115,63 @@ source-read while a repl-eval of (sleep SLEEP) runs, and alone.
       (ok (< (third during) 2) "and does not wait for it")
       (ok (and (not (second slow)) (>= (third slow) 5)) "the repl call runs to its end"))))
 
+(defun inspector-handle-in (text)
+  "The inspector handle named in TEXT ([inspector i3]), or NIL."
+  (let ((at (search "[inspector " text)))
+    (and at (subseq text (+ at 11) (position #\] text :start at)))))
+
+(defun part-index-of (text needle)
+  "Index n of the [value]{n} part of TEXT whose value shows NEEDLE."
+  (let* ((at (search needle text :test #'char-equal))
+         (brace (and at (search "]{" text :start2 at))))
+    (and brace (parse-integer text :start (+ brace 2) :junk-allowed t))))
+
+(defun inspect-walk (caller marker other rounds)
+  "ROUNDS of inspect → inspect-part → inspect-back on (list :MARKER (vector
+:MARKER-INNER)) through CALLER, each step with its handle. → descriptions of
+the steps that showed a view not their own (OTHER's, or none)."
+  (let ((inner (format nil "~A-INNER" marker))
+        (bad '()))
+    (flet ((check (step text want)
+             (unless (and (search want text :test #'char-equal)
+                          (not (search other text :test #'char-equal)))
+               (push (format nil "~A: ~A" step (head-lines text)) bad))))
+      (dotimes (i rounds (reverse bad))
+        (let* ((root (funcall caller "inspect" "code" (format nil "(list :~A (vector :~A))" marker inner)))
+               (handle (inspector-handle-in root))
+               (index (part-index-of root inner)))
+          (check "inspect" root marker)
+          (if (not (and handle index))
+              (push (format nil "no handle or part: ~A" (head-lines root)) bad)
+              (dotimes (j 3)
+                (check "inspect-part" (funcall caller "inspect-part" "inspector" handle "index" index) inner)
+                (let ((back (funcall caller "inspect-back" "inspector" handle)))
+                  (check "inspect-back" back marker)
+                  (unless (search "CONS" back :test #'char-equal)
+                    (push (format nil "inspect-back is not the list: ~A" (head-lines back)) bad))))))))))
+
+(deftest inspect-sequences-of-two-clients-over-stdio
+  ;; #109: two clients of one server walk the image's one inspector at once;
+  ;; with their handles each sees only its own views
+  (with-child-server (caller root)
+    (let ((spawn (timed caller "repl-spawn")))
+      (ok (not (second spawn)) (head-lines (first spawn)))
+      (unwind-protect
+           (destructuring-bind (alpha bravo)
+               (call-on-threads (list (lambda () (inspect-walk caller "ALPHA" "BRAVO" 8))
+                                      (lambda () (inspect-walk caller "BRAVO" "ALPHA" 8))))
+             (ok (null alpha) (format nil "~{~A~^~%~}" alpha))
+             (ok (null bravo) (format nil "~{~A~^~%~}" bravo))
+             (multiple-value-bind (text error) (funcall caller "inspect-part" "inspector" "i999999" "index" 0)
+               (ok (and error (search "inspect again" text)) "an unknown handle says what to do"))
+             (let ((plain (funcall caller "inspect" "code" "(list :plain (vector :plain-inner))")))
+               (ok (search "[inspector " plain) "inspect names its handle")
+               (ok (search "PLAIN-INNER" (funcall caller "inspect-part" "index" (part-index-of plain "PLAIN-INNER"))
+                           :test #'char-equal)
+                   "calls without a handle act on the current view")
+               (ok (search "CONS" (funcall caller "inspect-back") :test #'char-equal) "and go back on it")))
+        (funcall caller "repl-disconnect")))))
+
 ;;; #104: CDP is serial (REPL-CONCURRENT-P false): repl-protocol 0.11 gives its
 ;;; calls one at a time. A debugger stop that comes while a call has the turn
 ;;; reaches the H4b connection hook on the reader thread (a bookkeeping
