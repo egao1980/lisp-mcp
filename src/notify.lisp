@@ -49,7 +49,7 @@ or a list whose &BODY marks the body."
           (when spec
             (push (cons (first entry) spec) (state-image-indentation *state*)))))))
   ;; re-apply on the next edit
-  (setf (cache-indentation-generation (state-cache)) -1))
+  (setf (cache-indentation-generation (state-cache)) nil))
 
 (defun connection-listener (name &optional conn)
   "Event listener for connection NAME (CONN): turns image events into MCP notifications
@@ -90,11 +90,19 @@ ended the connection, #66) marks it dead (CONNECTION-DIED) in any case."
 ;;; Indentation for edits: the standard table, the image's hints, then the
 ;;; project's own macros.
 
-(defun prepare-indentation (sources)
+(defun indentation-current-p (scope)
+  "True when the indentation was learned from SCOPE's files since the last file change."
   (let ((cache (state-cache)))
-    (unless (eql (cache-indentation-generation cache) (cache-generation cache))
+    (equal (cache-indentation-generation cache) (list (cache-generation cache) (namestring scope)))))
+
+(defun prepare-indentation (sources &optional (scope (state-root *state*)))
+  "Indentation from the standard table, the image's hints and the &body
+macros of SOURCES, the files of SCOPE (a directory); kept until a file
+changes or another SCOPE is asked for."
+  (let ((cache (state-cache)))
+    (unless (indentation-current-p scope)
       (src:reset-indentation)
       (loop for (name . spec) in (reverse (state-image-indentation *state*))
             do (src:set-indentation name spec))
       (src:learn-indentation sources)
-      (setf (cache-indentation-generation cache) (cache-generation cache)))))
+      (setf (cache-indentation-generation cache) (list (cache-generation cache) (namestring scope))))))

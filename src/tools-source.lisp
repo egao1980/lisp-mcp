@@ -31,13 +31,17 @@ CONN (or NIL): it names the capability and lists what CONN offers."
   "HANDLER for TOOL; a REPL:REPL-NOT-SUPPORTED from the protocol (the
 connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING.
 A REPL:REPL-CONNECTION-ERROR first marks dead the connections it left
-closed (NOTE-LOST-CONNECTIONS, #66), then goes on."
+closed (NOTE-LOST-CONNECTIONS, #66), then goes on. #82: a STORAGE-CONDITION
+(stack or heap exhausted) is no ERROR, so no handler on the way out takes
+it and it ended the server: it becomes a RESOURCE-EXHAUSTED tool error."
   (lambda (args)
     (handler-bind ((repl:repl-connection-error
                      (lambda (e) (note-lost-connections (princ-to-string e)))))
       (handler-case (funcall handler args)
         (repl:repl-not-supported (e)
-          (error (capability-missing tool e (job-connection-of args))))))))
+          (error (capability-missing tool e (job-connection-of args))))
+        (storage-condition (c)
+          (error 'resource-exhausted :tool tool :cause c))))))
 
 (defvar *tools* '() "List of (name description schema annotations handler), newest first.")
 
@@ -141,12 +145,14 @@ close matches."
           (:hash "No top-level form has that hash; the file may have changed. source-outline gives current paths.")
           (t "source-outline lists the file's forms."))))))
 
-(defun ensure-project-indentation ()
-  "Learn the project's &body macros (roles, wrappers) unless done since the
-last file change: selectors, definition locators and outlines use them."
-  (let ((cache (state-cache)))
-    (unless (eql (cache-indentation-generation cache) (cache-generation cache))
-      (prepare-indentation (project-sources :progress-message "Reading")))))
+(defun ensure-project-indentation (&optional pathname)
+  "Learn the &body macros (roles, wrappers) of PATHNAME's repository (the
+root's without PATHNAME) unless done since the last file change: selectors,
+definition locators and outlines use them."
+  (let ((directory (if pathname (project-directory pathname) (state-root *state*))))
+    (unless (indentation-current-p directory)
+      (prepare-indentation (project-sources :progress-message "Reading" :directory directory)
+                           directory))))
 
 (defun call-with-locator (parsed locator function)
   "Call FUNCTION with LOCATOR (a string) parsed; its locator conditions become
@@ -154,7 +160,7 @@ BAD-ARGUMENTs that list close matches or candidates with their patterns. A
 pattern or selector learns the project's &body macros first (roles)."
   (let ((parsed-locator (parse-locator locator)))
     (when (member (first parsed-locator) '(:pattern :select :either :definition))
-      (ensure-project-indentation))
+      (ensure-project-indentation (src:parsed-source-path parsed)))
     (handler-bind ((src:locator-not-found
                      (lambda (c)
                        (error 'bad-argument
@@ -177,13 +183,17 @@ pattern or selector learns the project's &body macros first (roles)."
 BAD-ARGUMENT that lists what to use instead."
   (call-with-locator parsed locator (lambda (parsed-locator) (src:locate parsed parsed-locator))))
 
-(defun project-sources (&key (progress-message "Reading"))
-  "Parsed sources of every project file. One that vanished since the listing
-or cannot be read is left out (and dropped from the cache), so it cannot fail
-a call on another file. Second value: ((relative-name . reason) …) for those."
-  (let ((skipped '()))
+(defun project-sources (&key (progress-message "Reading") (directory (state-root *state*)))
+  "Parsed sources of every project file under DIRECTORY (default the root;
+PROJECT-DIRECTORY gives a file's repository). One that vanished since the
+listing or cannot be read is left out (and dropped from the cache), so it
+cannot fail a call on another file; cached files no longer listed are
+dropped (#82). Second value: ((relative-name . reason) …) for those."
+  (let ((skipped '())
+        (files (project-files :directory directory)))
+    (prune-cache directory (mapcar #'namestring files))
     (values (remove nil (call-with-progress
-                         (project-files) progress-message
+                         files progress-message
                          (lambda (file)
                            (handler-case (cached-source file)
                              (error (e)
@@ -257,7 +267,7 @@ used, so nothing is interned."
     (args :description "Definitions in a file: kind, name, lambda list, line, path. live=true marks loaded ones.")
     (input-schema +path+ +live+ +live-connection+)
   (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
-    (ensure-project-indentation)
+    (ensure-project-indentation (src:parsed-source-path parsed))
     (let ((conn (live-connection args)))
       (cond (conn
              (let ((entries (src:outline parsed)))
@@ -289,7 +299,7 @@ used, so nothing is interned."
                                  unless rule do (error 'bad-argument :message (format nil "Unknown rule ~A" name))
                                  collect rule))))
            (skipped '())
-           (model (and rules (multiple-value-bind (sources missed) (project-sources)
+           (model (and rules (multiple-value-bind (sources missed) (project-sources :directory (project-directory (src:parsed-source-path parsed)))
                                (setf skipped missed)
                                (project-model sources)))))
       (concatenate 'string

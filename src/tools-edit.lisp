@@ -99,9 +99,10 @@ debugger entry."
         ((or no-connection unknown-connection) (e)
           (format nil "compile skipped: ~A~%" e)))))
 
-(defun indented-for-project (function)
-  "Call FUNCTION with indentation prepared from the image and project macros."
-  (prepare-indentation (project-sources :progress-message "Reading"))
+(defun indented-for-project (function &optional pathname)
+  "Call FUNCTION with indentation prepared from the image and the macros of
+PATHNAME's repository (the root's without PATHNAME; #82)."
+  (ensure-project-indentation pathname)
   (funcall function))
 
 (defun backward-p (args)
@@ -250,10 +251,10 @@ last inside it, in FILE or target_path."
       (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
               (arg-string item "target_locator") (batch-file-name target-file)))))
 
-(defun batch-sources (batch)
-  "The project's parsed sources with BATCH's current texts in their place, and
-the files it creates. Second value: true when BATCH has changed none."
-  (let* ((all (project-sources))
+(defun batch-sources (batch &optional (directory (state-root *state*)))
+  "The parsed sources under DIRECTORY with BATCH's current texts in their
+place, and the files it creates. Second value: true when BATCH has changed none."
+  (let* ((all (project-sources :directory directory))
          (sources (mapcar (lambda (ps)
                             (let ((file (gethash (namestring (src:parsed-source-path ps)) (batch-files batch))))
                               (if file (batch-file-current file) ps)))
@@ -264,21 +265,27 @@ the files it creates. Second value: true when BATCH has changed none."
     (values (append sources created)
             (and (null created) (every #'eq all sources)))))
 
-(defun batch-rename (batch item)
-  "op rename-symbol: everywhere it resolves, or in the item's own path only."
+(defun batch-rename (batch item args)
+  "op rename-symbol: everywhere it resolves in the repository of the item's
+(or the call's) path, the root's without one (#82); or in the item's own
+path only."
   (multiple-value-bind (package name) (symbol-args item)
-    (multiple-value-bind (sources unchanged) (batch-sources batch)
-      (let* ((path (arg-string item "path"))
-             (scope (if path
-                        (remove (batch-key path) sources
-                                :key (lambda (ps) (namestring (src:parsed-source-path ps))) :test-not #'string=)
-                        sources))
-             (model (if unchanged (project-model sources) (src:build-package-model sources)))
-             (new-name (require-arg item "new_name"))
-             (plans (src:rename-symbol model package name new-name :sources scope)))
-        (dolist (plan plans) (batch-apply batch plan))
-        (format nil "rename-symbol ~A::~A → ~A: ~:[no references~;~:*~D file~:P~]"
-                package name new-name (and plans (length plans)))))))
+    (let* ((scope-path (or (arg-string item "path") (arg-string args "path")))
+           (directory (if scope-path
+                          (project-directory (resolve-project-path scope-path :must-exist nil))
+                          (state-root *state*))))
+      (multiple-value-bind (sources unchanged) (batch-sources batch directory)
+        (let* ((path (arg-string item "path"))
+               (scope (if path
+                          (remove (batch-key path) sources
+                                  :key (lambda (ps) (namestring (src:parsed-source-path ps))) :test-not #'string=)
+                          sources))
+               (model (if unchanged (project-model sources) (src:build-package-model sources)))
+               (new-name (require-arg item "new_name"))
+               (plans (src:rename-symbol model package name new-name :sources scope)))
+          (dolist (plan plans) (batch-apply batch plan))
+          (format nil "rename-symbol ~A::~A → ~A: ~:[no references~;~:*~D file~:P~]"
+                  package name new-name (and plans (length plans))))))))
 
 (defun batch-new-file (batch item args)
   "op new-file: a file the later items can edit; the code must read cleanly."
@@ -309,7 +316,7 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
   "Plan ITEM (operation OP) on BATCH's current texts and apply it. → its line."
   (alexandria:switch (op :test #'string=)
     ("new-file" (batch-new-file batch item args))
-    ("rename-symbol" (batch-rename batch item))
+    ("rename-symbol" (batch-rename batch item args))
     (t
      (let ((file (batch-entry batch (item-path item args)))
            (locator (arg-string item "locator")))
@@ -436,6 +443,14 @@ write is atomic, but a failure between two files' writes leaves the first."
         (dolist (file files)
           (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s))))))
 
+(defun edit-scope-file (items args)
+  "The file of the first of ITEMS that names one, as a pathname, or NIL: its
+repository is where the edit learns indentation (#82)."
+  (loop for item in items
+        for path = (or (arg-string item "path") (arg-string args "path"))
+        when path
+          return (ignore-errors (resolve-project-path path :must-exist nil))))
+
 (defun run-edits (args)
   "The edit tool: ARGS's edits in order on in-memory texts, each verified, then
 every changed file written; one failure writes nothing."
@@ -453,7 +468,7 @@ every changed file written; one failure writes nothing."
                                          (format nil "~D ~A" i (run-item batch op item args))))))
                   (if (every (lambda (op) (string= op "new-file")) ops)
                       (run)
-                      (indented-for-project #'run)))))
+                      (indented-for-project #'run (edit-scope-file items args))))))
     (with-text (s)
       (format s "~{~A~%~}" lines)
       (write-string (write-batch batch args) s))))

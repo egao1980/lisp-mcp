@@ -29,6 +29,14 @@ drops hints, long backtraces, diffs of written edits and passing test lines.")
 (define-condition no-connection (lisp-mcp-error) ()
   (:report "No live image: call repl-spawn (fresh SBCL; or backend python, node, shell, powershell) or repl-connect (running server) first"))
 
+(define-condition resource-exhausted (lisp-mcp-error)
+  ((tool :initarg :tool :reader resource-exhausted-tool)
+   (cause :initarg :cause :reader resource-exhausted-cause))
+  (:report (lambda (c s)
+             (format s "~A stopped: ~A (the input may be nested too deeply or be too large)"
+                     (resource-exhausted-tool c) (resource-exhausted-cause c))))
+  (:documentation "#82: a tool exhausted the stack or the heap (a STORAGE-CONDITION, which is no ERROR)."))
+
 (define-condition bad-argument (lisp-mcp-error)
   ((message :initarg :message :reader bad-argument-message))
   (:report (lambda (c s) (write-string (bad-argument-message c) s))))
@@ -136,6 +144,12 @@ caches the list and ignores notifications/tools/list_changed.")
 (defvar *tool-list* :live
   "Tool-list mode of a server made without one (see *TOOL-LIST-MODES*).")
 
+(defvar *server-tool-list* :all
+  "#82, #83: the tool-list mode of MAIN (the lisp-mcp executable) when neither
+--tool-list nor LISP_MCP_TOOL_LIST says. :ALL: Claude Code tells its agents
+that tools which leave the list are gone (they took it for a dropped
+server), and gives a running subagent no tool that list_changed adds.")
+
 (defun parse-tool-list (spec)
   "Tool-list mode for SPEC: NIL (*TOOL-LIST*), a keyword, or a name such as \"all\"."
   (let ((mode (cond ((or (null spec) (and (stringp spec) (string= (string-trim " " spec) ""))) *tool-list*)
@@ -239,13 +253,25 @@ symlink cannot point outside the root."
   (some (lambda (part) (and (stringp part) (plusp (length part)) (char= (char part 0) #\.)))
         (rest (pathname-directory path))))
 
-(defun project-files (&key (state *state*))
-  "Every .lisp / .asd file under the root, hidden directories skipped."
+(defun project-files (&key (state *state*) (directory (state-root state)))
+  "Every .lisp / .asd file under DIRECTORY (default the root), hidden directories skipped."
+  (sort (remove-if #'hidden-path-p
+                   (append (directory (merge-pathnames "**/*.lisp" directory) :resolve-symlinks nil)
+                           (directory (merge-pathnames "**/*.asd" directory) :resolve-symlinks nil)))
+        #'string< :key #'namestring))
+
+(defun project-directory (pathname &key (state *state*))
+  "#82: the repository PATHNAME is in: the nearest directory, from PATHNAME's
+up to the root, that holds .git (a directory, or a file in a worktree); the
+root when none does. Edits, locators and source-check read the files there,
+not every file under a root that holds many repositories."
   (let ((root (state-root state)))
-    (sort (remove-if #'hidden-path-p
-                     (append (directory (merge-pathnames "**/*.lisp" root) :resolve-symlinks nil)
-                             (directory (merge-pathnames "**/*.asd" root) :resolve-symlinks nil)))
-          #'string< :key #'namestring)))
+    (loop for dir = (uiop:pathname-directory-pathname pathname)
+            then (uiop:pathname-parent-directory-pathname dir)
+          while (and (uiop:subpathp dir root) (not (uiop:pathname-equal dir root)))
+          when (probe-file (merge-pathnames ".git" dir))
+            return dir
+          finally (return root))))
 
 ;;; Connections
 

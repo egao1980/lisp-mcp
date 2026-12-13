@@ -4,14 +4,24 @@
 ;;; date or length changed. The package model and the indentation learned
 ;;; from project macros are rebuilt only when some source changed.
 
+(defvar *source-cache-limit* (* 16 1024 1024)
+  "#82: source bytes (file lengths) the parsed-source cache keeps. Parsed, a
+byte takes about 25 bytes of heap, so the default holds some 400 MB. Past it
+the least recently used files are dropped (and read again when asked for).")
+
 (defclass source-cache ()
   ((entries :initform (make-hash-table :test #'equal) :reader cache-entries
-            :documentation "Namestring → (write-date length parsed-source).")
+            :documentation "Namestring → (write-date length parsed-source last-use).")
+   (bytes :initform 0 :accessor cache-bytes
+          :documentation "#82: sum of the lengths of the cached files.")
+   (clock :initform 0 :accessor cache-clock
+          :documentation "#82: a counter for last-use, the eviction order.")
    (generation :initform 0 :accessor cache-generation
                :documentation "Incremented whenever a cached source is replaced.")
    (model :initform nil :accessor cache-model
           :documentation "(generation file-names package-model) for the last project model.")
-   (indentation-generation :initform -1 :accessor cache-indentation-generation)
+   (indentation-generation :initform nil :accessor cache-indentation-generation
+                           :documentation "(generation scope) the indentation was learned for.")
    (lock :initform (bt2:make-lock :name "lisp-mcp source cache") :reader cache-lock)))
 
 (defun state-cache (&optional (state *state*))
@@ -25,19 +35,63 @@
          (date (file-write-date pathname))
          (length (with-open-file (in pathname :element-type '(unsigned-byte 8)) (file-length in))))
     (bt2:with-lock-held ((cache-lock cache))
-      (destructuring-bind (&optional old-date old-length parsed) (gethash key (cache-entries cache))
-        (if (and parsed (eql old-date date) (eql old-length length))
-            parsed
-            (let ((fresh (src:read-source-file pathname)))
-              (setf (gethash key (cache-entries cache)) (list date length fresh))
-              (incf (cache-generation cache))
-              fresh))))))
+      (let ((entry (gethash key (cache-entries cache))))
+        (destructuring-bind (&optional old-date old-length parsed &rest more) entry
+          (declare (ignore more))
+          (if (and parsed (eql old-date date) (eql old-length length))
+              (progn (setf (fourth entry) (incf (cache-clock cache)))
+                parsed)
+              (let ((fresh (src:read-source-file pathname)))
+                (when entry (decf (cache-bytes cache) old-length))
+                (setf (gethash key (cache-entries cache))
+                      (list date length fresh (incf (cache-clock cache))))
+                (incf (cache-bytes cache) length)
+                (incf (cache-generation cache))
+                (trim-cache-locked cache)
+                fresh)))))))
+
+(defun drop-entry-locked (cache key)
+  "Remove KEY's entry; CACHE-LOCK is held. → true when there was one."
+  (let ((entry (gethash key (cache-entries cache))))
+    (when entry
+      (decf (cache-bytes cache) (second entry))
+      (remhash key (cache-entries cache))
+      t)))
+
+(defun trim-cache-locked (cache)
+  "#82: drop the least recently used entries past *SOURCE-CACHE-LIMIT* (the
+newest stays whatever its size); CACHE-LOCK is held. The package model goes
+with them: it holds the sources it was built from."
+  (loop while (and (> (cache-bytes cache) *source-cache-limit*)
+                   (> (hash-table-count (cache-entries cache)) 1))
+        do (let ((oldest nil) (tick nil))
+             (maphash (lambda (key entry)
+                        (when (or (null tick) (< (fourth entry) tick))
+                          (setf oldest key tick (fourth entry))))
+                      (cache-entries cache))
+             (drop-entry-locked cache oldest)
+             (setf (cache-model cache) nil))))
+
+(defun prune-cache (directory listed &key (state *state*))
+  "#82: drop the entries under DIRECTORY that are not in LISTED (namestrings
+of the files there now): files deleted or moved, a removed worktree."
+  (let* ((cache (state-cache state))
+         (prefix (namestring directory))
+         (present (make-hash-table :test #'equal)))
+    (dolist (name listed) (setf (gethash name present) t))
+    (bt2:with-lock-held ((cache-lock cache))
+      (let ((gone (loop for key being the hash-keys of (cache-entries cache)
+                        when (and (eql 0 (search prefix key)) (not (gethash key present)))
+                          collect key)))
+        (when gone
+          (dolist (key gone) (drop-entry-locked cache key))
+          (incf (cache-generation cache)))))))
 
 (defun forget-source (pathname &key (state *state*))
   "Drop PATHNAME from the cache (after this server wrote it)."
   (let ((cache (state-cache state)))
     (bt2:with-lock-held ((cache-lock cache))
-      (when (remhash (namestring pathname) (cache-entries cache))
+      (when (drop-entry-locked cache (namestring pathname))
         (incf (cache-generation cache))))))
 
 (defun project-model (sources &key (state *state*))
