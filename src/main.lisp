@@ -80,4 +80,4 @@ tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*)."
           (mcp-backend-stdio:use-stdio-mcp-backend)
           ;; #90: each request on its own thread (mcp-backend-stdio 0.4.0), so a slow
           ;; repl call does not hold source-read; the tools read these specials there
-          (mcp:mcp-serve server :bindings (append *serving-specials* *io-syntax-specials*))))))
+          (mcp:mcp-serve server :bindings *serving-specials*)))))

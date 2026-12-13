@@ -28,6 +28,8 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 
 **Calls at once (0.19.0, [#90](https://github.com/egao1980/lisp-mcp/issues/90)).** Over stdio each request runs on a thread of its own (mcp-backend-stdio 0.4.0), so a slow `repl-eval`, `repl-spawn` or `repl-run-tests` no longer holds `source-read` or another call: a `source-read` during a 5 s `repl-eval` answers in 0.06 s (was 4 s). `edit` calls run one at a time: two edits of one file both land, the second on what the first wrote; `compile=true` compiles after. Connection and channel names are picked under the state lock. Request and job threads print and read with the server's settings, not the standard ones a new thread starts with. An edit item with a key it does not take (`dry_run` inside an item, a typo) is refused with its index before anything is written ([#98](https://github.com/egao1980/lisp-mcp/issues/98)).
 
+**Feature expressions (0.19.1, [#100](https://github.com/egao1980/lisp-mcp/issues/100)).** `edit` `replace` on the feature expression of a `#+` / `#-` form (`path:1.0`, or a `line:col` on it) writes it (lisp-source-protocol 0.4.6). Before, it failed with `invalid number of arguments: 1`. `insert` and `delete` there are refused: edit the guarded form or the whole `#+` form. Request threads take the printer and reader settings from rpc-backend-stdio 0.6.2; the server no longer passes them itself ([#102](https://github.com/egao1980/lisp-mcp/issues/102)).
+
 **Stack or heap exhausted (0.17.0, #82).** A tool that exhausts the stack (deeply nested input) or the heap returns a tool error (`edit stopped: Control stack exhausted …`). Before, the `STORAGE-CONDITION`, which is no `ERROR`, ended the server.
 
 Claude Code:
