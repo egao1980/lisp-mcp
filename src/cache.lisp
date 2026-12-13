@@ -22,33 +22,38 @@ the least recently used files are dropped (and read again when asked for).")
           :documentation "(generation file-names package-model) for the last project model.")
    (indentation-generation :initform nil :accessor cache-indentation-generation
                            :documentation "(generation scope) the indentation was learned for.")
-   (lock :initform (bt2:make-lock :name "lisp-mcp source cache") :reader cache-lock)))
+   (lock :initform (bt2:make-lock :name "lisp-mcp source cache") :reader cache-lock)
+   (index :initform nil :accessor cache-index
+          :documentation "#91: the CODE-INDEX (index.lisp), made when first used.")))
 
 (defun state-cache (&optional (state *state*))
   (or (state-source-cache state)
       (setf (state-source-cache state) (make-instance 'source-cache))))
 
 (defun cached-source (pathname &key (state *state*))
-  "Parsed source of PATHNAME, re-read only when the file changed."
+  "Parsed source of PATHNAME, re-read only when the file changed. #91: its
+write date and size come from one stat, and a file read in the second it
+was written is read again (a later write that second keeps its date)."
   (let* ((cache (state-cache state))
          (key (namestring pathname))
-         (date (file-write-date pathname))
-         (length (with-open-file (in pathname :element-type '(unsigned-byte 8)) (file-length in))))
-    (bt2:with-lock-held ((cache-lock cache))
-      (let ((entry (gethash key (cache-entries cache))))
-        (destructuring-bind (&optional old-date old-length parsed &rest more) entry
-          (declare (ignore more))
-          (if (and parsed (eql old-date date) (eql old-length length))
-              (progn (setf (fourth entry) (incf (cache-clock cache)))
-                parsed)
-              (let ((fresh (src:read-source-file pathname)))
-                (when entry (decf (cache-bytes cache) old-length))
-                (setf (gethash key (cache-entries cache))
-                      (list date length fresh (incf (cache-clock cache))))
-                (incf (cache-bytes cache) length)
-                (incf (cache-generation cache))
-                (trim-cache-locked cache)
-                fresh)))))))
+         (now (get-universal-time)))
+    (multiple-value-bind (date length) (path-stat pathname)
+      (bt2:with-lock-held ((cache-lock cache))
+        (let ((entry (gethash key (cache-entries cache))))
+          (destructuring-bind (&optional old-date old-length parsed tick checked) entry
+            (declare (ignore tick))
+            (if (and parsed date (eql old-date date) (eql old-length length) (stable-date-p date checked))
+                (progn (setf (fourth entry) (incf (cache-clock cache)))
+                  parsed)
+                (let ((fresh (src:read-source-file pathname)))
+                  (unless (eq *files-read* :off) (push key *files-read*))
+                  (when entry (decf (cache-bytes cache) old-length))
+                  (setf (gethash key (cache-entries cache))
+                        (list date (or length 0) fresh (incf (cache-clock cache)) now))
+                  (incf (cache-bytes cache) (or length 0))
+                  (incf (cache-generation cache))
+                  (trim-cache-locked cache)
+                  fresh))))))))
 
 (defun drop-entry-locked (cache key)
   "Remove KEY's entry; CACHE-LOCK is held. → true when there was one."
@@ -88,11 +93,13 @@ of the files there now): files deleted or moved, a removed worktree."
           (incf (cache-generation cache)))))))
 
 (defun forget-source (pathname &key (state *state*))
-  "Drop PATHNAME from the cache (after this server wrote it)."
+  "Drop PATHNAME from the cache, and make its index summary stale (after this
+server wrote it)."
   (let ((cache (state-cache state)))
     (bt2:with-lock-held ((cache-lock cache))
       (when (drop-entry-locked cache (namestring pathname))
-        (incf (cache-generation cache))))))
+        (incf (cache-generation cache))))
+    (forget-summary pathname :state state)))
 
 (defun project-model (sources &key (state *state*))
   "Package model of SOURCES, reused while no source changed."
