@@ -415,10 +415,16 @@ text lacks."
           (multiple-value-bind (added removed) (diff-line-counts diff)
             (format s " (+~D -~D lines)~%" added removed))))))
 
+(defvar *edit-lock* (bt2:make-lock :name "lisp-mcp edit")
+  "#90: tool calls run at once. An edit reads its files, plans and writes them
+holding this lock, so two edits of one file both land: the second reads what
+the first wrote. Compiling (compile=true) happens after, without it.")
+
 (defun write-batch (batch args)
   "Write (with dry_run: show) every file BATCH changed. All of them are checked
 against the disk first, so a stale file stops the call before any write; each
-write is atomic, but a failure between two files' writes leaves the first."
+write is atomic, but a failure between two files' writes leaves the first.
+→ the result text, and the files to compile (compile=true) once written."
   (let ((files (loop for key in (reverse (batch-order batch))
                      for file = (gethash key (batch-files batch))
                      when (or (null (batch-file-original file)) (batch-file-plans file)) collect file))
@@ -437,19 +443,17 @@ write is atomic, but a failure between two files' writes leaves the first."
                              (src:parsed-source-hash original)))
                  (error 'bad-argument :message (format nil "~A changed on disk during the call. Nothing was written; retry.~%"
                                                        (batch-file-name file))))))))
-    (with-text (s)
-      (handler-bind ((src:stale-source
-                       (lambda (c)
-                         (declare (ignore c))
-                         (error 'bad-argument
-                                :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
-                                                 (reverse written))))))
-        (dolist (file files)
-          (write-string (write-batch-file file dry-run) s)
-          (push (batch-file-name file) written)))
-      (when (and (not dry-run) (arg-bool args "compile"))
-        (dolist (file files)
-          (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s))))))
+    (values (with-text (s)
+              (handler-bind ((src:stale-source
+                               (lambda (c)
+                                 (declare (ignore c))
+                                 (error 'bad-argument
+                                        :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
+                                                         (reverse written))))))
+                (dolist (file files)
+                  (write-string (write-batch-file file dry-run) s)
+                  (push (batch-file-name file) written))))
+            (and (not dry-run) (arg-bool args "compile") files))))
 
 (defun edit-scope-file (items args)
   "The file of the first of ITEMS that names one, as a pathname, or NIL: its
@@ -461,25 +465,31 @@ repository is where the edit learns indentation (#82)."
 
 (defun run-edits (args)
   "The edit tool: ARGS's edits in order on in-memory texts, each verified, then
-every changed file written; one failure writes nothing."
-  (let* ((items (edit-items args))
-         (batch (make-edit-batch))
-         (ops (loop for item in items
-                    for i from 0
-                    collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
-                              (item-op item))))
-         (lines (flet ((run ()
-                         (loop for item in items
-                               for op in ops
-                               for i from 0
-                               collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
-                                         (format nil "~D ~A" i (run-item batch op item args))))))
-                  (if (every (lambda (op) (string= op "new-file")) ops)
-                      (run)
-                      (indented-for-project #'run (edit-scope-file items args))))))
+every changed file written; one failure writes nothing. Edits run one at a
+time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
+  (multiple-value-bind (text compile-files)
+      (bt2:with-lock-held (*edit-lock*)
+        (let* ((items (edit-items args))
+               (batch (make-edit-batch))
+               (ops (loop for item in items
+                          for i from 0
+                          collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
+                                    (item-op item))))
+               (lines (flet ((run ()
+                               (loop for item in items
+                                     for op in ops
+                                     for i from 0
+                                     collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
+                                               (format nil "~D ~A" i (run-item batch op item args))))))
+                        (if (every (lambda (op) (string= op "new-file")) ops)
+                            (run)
+                            (indented-for-project #'run (edit-scope-file items args))))))
+          (multiple-value-bind (written compile-files) (write-batch batch args)
+            (values (format nil "~{~A~%~}~A" lines written) compile-files))))
     (with-text (s)
-      (format s "~{~A~%~}" lines)
-      (write-string (write-batch batch args) s))))
+      (write-string text s)
+      (dolist (file compile-files)
+        (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s)))))
 
 (defparameter +edit-item+
   (input-schema (list "op" "string" nil :required t :enum *edit-ops*)

@@ -158,18 +158,19 @@ state its request waits in (state :DEBUGGER)."
                     (push job (state-jobs state))
                     job)))
            (server *server*) (verbose *verbose*)
-           (lines *max-output-lines*) (chars *max-output-chars*))
+           (lines *max-output-lines*) (chars *max-output-chars*) (io (mapcar #'symbol-value *io-syntax-specials*)))
       (bt2:make-thread
        (lambda ()
-         (let ((*state* state) (*server* server) (*verbose* verbose)
-               (*max-output-lines* lines) (*max-output-chars* chars)
-               ;; progress belongs to the request, which may be over
-               (mcp:*progress-token* nil)
-               (*job-debugger* (list nil)))
-           (multiple-value-bind (result condition)
-               (call-transferring-errors job (lambda () (funcall handler args)))
-             (finish-job job (if (stringp result) (bound-output tool result) result) condition
-                         (and (not condition) (car *job-debugger*) t)))))
+         (progv *io-syntax-specials* io
+           (let ((*state* state) (*server* server) (*verbose* verbose)
+                 (*max-output-lines* lines) (*max-output-chars* chars)
+                 ;; progress belongs to the request, which may be over
+                 (mcp:*progress-token* nil)
+                 (*job-debugger* (list nil)))
+             (multiple-value-bind (result condition)
+                 (call-transferring-errors job (lambda () (funcall handler args)))
+               (finish-job job (if (stringp result) (bound-output tool result) result) condition
+                           (and (not condition) (car *job-debugger*) t))))))
        :name (format nil "lisp-mcp job ~A ~A" (job-id job) tool))
       job)))
 

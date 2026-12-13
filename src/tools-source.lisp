@@ -247,10 +247,10 @@ used, so nothing is interned."
          (form (format nil "(cl:list ~{~A~^ ~})"
                        (loop for p in probes
                              collect (case (first p)
-                                       (:package (format nil "(cl:if (cl:find-package ~S) 1 0)" (second p)))
+                                       (:package (format nil "(cl:if (cl:find-package ~A) 1 0)" (repl:wire-form-string (second p))))
                                        (:symbol
-                                        (format nil "(cl:let* ((p (cl:find-package ~S)) (s (cl:and p (cl:find-symbol ~S p)))) (cl:if (cl:and s (cl:or (cl:fboundp s) (cl:boundp s) (cl:find-class s cl:nil))) 1 0))"
-                                                (third p) (second p)))
+                                        (format nil "(cl:let* ((p (cl:find-package ~A)) (s (cl:and p (cl:find-symbol ~A p)))) (cl:if (cl:and s (cl:or (cl:fboundp s) (cl:boundp s) (cl:find-class s cl:nil))) 1 0))"
+                                                (repl:wire-form-string (third p)) (repl:wire-form-string (second p))))
                                        (t "2")))))
          (result (repl:repl-eval conn form)))
     (if (and (typep result 'repl:eval-result) (eval-result-values-p result))

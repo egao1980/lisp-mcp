@@ -1,0 +1,128 @@
+(in-package #:lisp-mcp/tests)
+
+;;; #90: tool calls run at once (mcp-backend-stdio 0.4.0 serves each request on
+;;; a thread of its own). Against MAIN in a child Lisp over stdio, as a client
+;;; sees it: edits of one file all land, find-* answers during edits, a slow
+;;; repl call does not hold source-read.
+
+(defun call-on-threads (thunks)
+  "Run THUNKS at once, each on a thread of its own. → their values, in order."
+  (let* ((results (make-array (length thunks) :initial-element nil))
+         (threads (loop for thunk in thunks
+                        for i from 0
+                        collect (let ((thunk thunk) (i i))
+                                  (bt2:make-thread (lambda () (setf (aref results i) (funcall thunk)))
+                                                   :name (format nil "lisp-mcp test call ~D" i))))))
+    (mapc #'bt2:join-thread threads)
+    (coerce results 'list)))
+
+(defun timed (caller tool &rest kvs)
+  "CALLER's answer to TOOL. → (text error-p seconds); a signalled error is an answer too."
+  (let ((start (get-internal-real-time)))
+    (multiple-value-bind (text error)
+        (handler-case (apply caller tool kvs)
+          (error (e) (values (princ-to-string e) t)))
+      (list text error (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0)))))
+
+(defun call-stdio-server (command root function)
+  "Start the stdio server COMMAND in ROOT, initialize it, and call FUNCTION with
+a caller (tool &rest kvs) → (values text error-p). Prints the server's stderr
+tail when FUNCTION does not return."
+  (let* ((log (merge-pathnames "server-stderr.log" root))
+         (client (mcp:mcp-connect :backend (mcp-backend-stdio:make-stdio-mcp-backend)
+                                  :command command :directory root :error-output log
+                                  :era :legacy :name "lisp-mcp-test"))
+         (done nil))
+    (unwind-protect
+         (progn (mcp:mcp-initialize client)
+                (multiple-value-prog1 (funcall function (client-caller client))
+                  (setf done t)))
+      (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10)
+      (unless done
+        (format t "~&    [server] stderr tail:~%~A~%" (log-tail log))))))
+
+(defmacro with-child-server ((caller root) &body body)
+  "BODY with CALLER bound to a caller of MAIN in a child Lisp, rooted at a fresh
+project ROOT; skipped when this Lisp cannot start itself."
+  (let ((command (gensym "COMMAND")))
+    `(with-project (,root)
+       (let ((,command (server-child-command ,root)))
+         (if (null ,command)
+             (skip "this Lisp cannot start itself (current-lisp-command)")
+             (call-stdio-server ,command ,root (lambda (,caller) ,@body)))))))
+
+(deftest concurrent-edits-of-one-file-over-stdio
+  (with-child-server (caller root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (let* ((n 8)
+           (results
+             (call-on-threads
+              (append
+               (loop for i from 1 to n
+                     collect (let ((i i))
+                               (lambda ()
+                                 (timed caller "edit" "path" "src/demo.lisp"
+                                        "edits" (vector (mcp:json-object
+                                                         "op" "insert" "locator" "defun frob" "where" "after"
+                                                         "code" (format nil "(defun added-~D () ~D)" i i)))))))
+               (loop repeat 3 collect (lambda () (timed caller "source-find-references" "symbol" "demo:frob")))
+               (loop repeat 3 collect (lambda () (timed caller "source-find-definitions" "symbol" "demo:frob"))))))
+           (text (alexandria:read-file-into-string (merge-pathnames "src/demo.lisp" root))))
+      (loop for (out error) in (subseq results 0 n)
+            for i from 1
+            do (ok (and (not error) (search "insert \"defun frob\"" out))
+                   ;; a request thread prints as the server does: no #A(…) for a base-string
+                   (format nil "edit ~D answers: ~A" i (head-lines out))))
+      (loop for i from 1 to n
+            do (ok (search (format nil "(defun added-~D () ~D)" i i) text)
+                   (format nil "added-~D is in the file: no edit lost" i)))
+      (ok (search "(defun caller () (frob 2))" text) "the rest of the file is kept")
+      (multiple-value-bind (check error) (funcall caller "source-check" "path" "src/demo.lisp")
+        (ok (and (not error) (not (search "imbalance" check :test #'char-equal))) (head-lines check)))
+      (loop for (out error) in (subseq results n)
+            do (ok (and (not error) (search "frob" out :test #'char-equal))
+                   (format nil "find-* during the edits: ~A" (head-lines out)))))))
+
+(defun slow-call-latency (caller &key (sleep 5))
+  "Through CALLER (a server with no image): spawn a Lisp image, then time a
+source-read while a repl-eval of (sleep SLEEP) runs, and alone.
+→ plist :spawn (text error seconds) :during (…) :alone (…) :slow (…)."
+  (let* ((spawn (timed caller "repl-spawn"))
+         (slow nil)
+         (thread (bt2:make-thread (lambda () (setf slow (timed caller "repl-eval" "code" (format nil "(sleep ~D)" sleep))))
+                                  :name "lisp-mcp test slow eval")))
+    (unwind-protect
+         (progn
+           (sleep 1)
+           (let ((during (timed caller "source-read" "path" "src/demo.lisp" "locator" "defun caller")))
+             (bt2:join-thread thread)
+             (list :spawn spawn :during during
+                   :alone (timed caller "source-read" "path" "src/demo.lisp" "locator" "defun caller")
+                   :slow slow)))
+      (when (bt2:thread-alive-p thread) (bt2:join-thread thread))
+      (funcall caller "repl-disconnect"))))
+
+(deftest slow-repl-call-does-not-hold-source-read-over-stdio
+  (with-child-server (caller root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (destructuring-bind (&key spawn during alone slow) (slow-call-latency caller :sleep 5)
+      (format t "~&    [#90] source-read: ~,3F s during a 5 s repl-eval, ~,3F s alone; repl-eval took ~,3F s~%"
+              (third during) (third alone) (third slow))
+      (ok (not (second spawn)) (head-lines (first spawn)))
+      (ok (and (not (second during)) (search "(defun caller () (frob 2))" (first during)))
+          "source-read answers during the repl call")
+      (ok (< (third during) 2) "and does not wait for it")
+      (ok (and (not (second slow)) (>= (third slow) 5)) "the repl call runs to its end"))))
+
+(deftest connection-names-are-picked-under-the-lock
+  ;; #90: spawns at once get names of their own
+  (with-project (root)
+    (let* ((names (call-on-threads
+                   (loop repeat 8
+                         collect (lambda ()
+                                   (nth-value 1 (lisp-mcp::add-connection
+                                                 nil (make-instance 'fake-connection :language :python
+                                                                                     :capabilities '(:eval))
+                                                 :prefix "py")))))))
+      (ok (= 8 (length (remove-duplicates names :test #'string=))) (format nil "~{~A~^ ~}" names))
+      (ok (= 8 (length (lisp-mcp::connections-snapshot)))))))

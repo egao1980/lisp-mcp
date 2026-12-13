@@ -28,7 +28,10 @@ the least recently used files are dropped (and read again when asked for).")
 
 (defun state-cache (&optional (state *state*))
   (or (state-source-cache state)
-      (setf (state-source-cache state) (make-instance 'source-cache))))
+      ;; #90: tool calls run at once; make one cache, not one per first caller
+      (bt2:with-lock-held ((state-lock state))
+        (or (state-source-cache state)
+            (setf (state-source-cache state) (make-instance 'source-cache))))))
 
 (defun cached-source (pathname &key (state *state*) (keep t))
   "Parsed source of PATHNAME, re-read only when the file changed. #91: its

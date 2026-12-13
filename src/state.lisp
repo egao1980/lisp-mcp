@@ -8,6 +8,16 @@ drops hints, long backtraces, diffs of written edits and passing test lines.")
 (defvar *default-verbose* nil
   "Server-wide default for *VERBOSE*.")
 
+(defparameter *io-syntax-specials*
+  '(*package* *readtable* *read-base* *read-default-float-format* *read-eval* *read-suppress*
+    *print-array* *print-base* *print-case* *print-circle* *print-escape* *print-gensym*
+    *print-length* *print-level* *print-lines* *print-miser-width* *print-pprint-dispatch*
+    *print-pretty* *print-radix* *print-readably* *print-right-margin*)
+  "#90: the printer and reader specials. A bordeaux-threads 2 thread starts with
+them as WITH-STANDARD-IO-SYNTAX has them (*PRINT-READABLY* T: SBCL prints a
+base-string as #A(…), an unreadable object signals). Request and job threads
+get the serving thread's values instead.")
+
 
 ;;; Server state: the project root (every path is resolved inside it) and
 ;;; the named connections to live images.
@@ -264,15 +274,20 @@ not every file under a root that holds many repositories."
 
 ;;; Connections
 
-(defun add-connection (name conn &key (state *state*))
+(defun add-connection (name conn &key (state *state*) (prefix "connection"))
   "Register CONN as NAME (now the default) and route its events to the client.
-Its capabilities and language become visibility facts (NOTE-CONNECTION)."
-  (bt2:with-lock-held ((state-lock state))
-    (setf (gethash name (state-connections state)) conn
-          (state-default-connection state) name))
-  (watch-connection name conn)
-  (note-connection name conn :state state)
-  conn)
+NAME NIL: a fresh PREFIX-N name, picked under the same lock as the
+registration, so two spawns at once (#90, concurrent tool calls) get two names.
+Its capabilities and language become visibility facts (NOTE-CONNECTION).
+→ CONN, and the name."
+  (let ((name (bt2:with-lock-held ((state-lock state))
+                (let ((name (or name (fresh-connection-name-locked prefix state))))
+                  (setf (gethash name (state-connections state)) conn
+                        (state-default-connection state) name)
+                  name))))
+    (watch-connection name conn)
+    (note-connection name conn :state state)
+    (values conn name)))
 
 (defun remove-connection (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
@@ -354,12 +369,34 @@ registered connection."
     (or (gethash name (state-channels state))
         (error 'bad-argument :message (format nil "No channel named ~S; use repl-channel-open" name)))))
 
-(defun fresh-channel-name (&key (state *state*))
-  (loop for i from 1
-        for name = (format nil "channel-~D" i)
-        unless (gethash name (state-channels state)) return name))
+(defun add-channel (name channel &key (state *state*))
+  "Register CHANNEL as NAME, or with NAME NIL as a fresh channel-N name picked
+under the same lock (#90). → the name."
+  (bt2:with-lock-held ((state-lock state))
+    (let ((name (or name (loop for i from 1
+                               for name = (format nil "channel-~D" i)
+                               unless (gethash name (state-channels state)) return name))))
+      (setf (gethash name (state-channels state)) channel)
+      name)))
 
-(defun fresh-connection-name (prefix &key (state *state*))
+(defun fresh-connection-name-locked (prefix state)
+  "A PREFIX-N name no connection of STATE has. Call with the state lock held."
   (loop for i from 1
         for name = (format nil "~A-~D" prefix i)
         unless (gethash name (state-connections state)) return name))
+
+(defun connections-snapshot (&key (state *state*))
+  "#90: ((name . connection) …) sorted by name, and the default name, read under
+the state lock: callers then talk to the images without holding it."
+  (bt2:with-lock-held ((state-lock state))
+    (values (sort (loop for name being the hash-keys of (state-connections state) using (hash-value c)
+                        collect (cons name c))
+                  #'string< :key #'car)
+            (state-default-connection state))))
+
+(defun channels-snapshot (&key (state *state*))
+  "#90: ((name . channel) …) sorted by name, read under the state lock."
+  (bt2:with-lock-held ((state-lock state))
+    (sort (loop for name being the hash-keys of (state-channels state) using (hash-value ch)
+                collect (cons name ch))
+          #'string< :key #'car)))

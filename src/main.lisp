@@ -30,6 +30,12 @@
     (setf *http-server* nil))
   nil)
 
+(defparameter *serving-specials*
+  '(*state* *server* *default-verbose* *max-output-lines* *max-output-chars*
+    *max-line-chars* *output-store-size*)
+  "#90: specials the tool handlers read, passed to the stdio transport's
+:bindings so its request threads see the serving thread's values.")
+
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
 [--spawn swank|slynk|python|node|shell|powershell] [--attach HOST:PORT] [--backend swank|slynk]
@@ -51,7 +57,7 @@ tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*)."
                              :verbose (getf opts :verbose))
     (alexandria:when-let ((backend (getf opts :spawn)))
       (let ((c (spawn-session (mcp:json-object "backend" backend))))
-        (add-connection (fresh-connection-name backend) c)))
+        (add-connection nil c :prefix backend)))
     (alexandria:when-let ((attach (getf opts :attach)))
       (let* ((colon (position #\: attach :from-end t))
              (c (repl:repl-connect (backend-named (getf opts :backend))
@@ -72,4 +78,6 @@ tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*)."
           (wait-for-http-server *http-server*))
         (progn
           (mcp-backend-stdio:use-stdio-mcp-backend)
-          (mcp:mcp-serve server)))))
+          ;; #90: each request on its own thread (mcp-backend-stdio 0.4.0), so a slow
+          ;; repl call does not hold source-read; the tools read these specials there
+          (mcp:mcp-serve server :bindings (append *serving-specials* *io-syntax-specials*))))))
