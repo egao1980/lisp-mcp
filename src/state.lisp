@@ -253,12 +253,13 @@ symlink cannot point outside the root."
   (some (lambda (part) (and (stringp part) (plusp (length part)) (char= (char part 0) #\.)))
         (rest (pathname-directory path))))
 
-(defun project-files (&key (state *state*) (directory (state-root state)))
+(defun project-files (&key (state *state*) directory)
   "Every .lisp / .asd file under DIRECTORY (default the root), hidden directories skipped."
-  (sort (remove-if #'hidden-path-p
-                   (append (directory (merge-pathnames "**/*.lisp" directory) :resolve-symlinks nil)
-                           (directory (merge-pathnames "**/*.asd" directory) :resolve-symlinks nil)))
-        #'string< :key #'namestring))
+  (let ((directory (or directory (state-root state))))
+    (sort (remove-if #'hidden-path-p
+                     (append (directory (merge-pathnames "**/*.lisp" directory) :resolve-symlinks nil)
+                             (directory (merge-pathnames "**/*.asd" directory) :resolve-symlinks nil)))
+          #'string< :key #'namestring)))
 
 (defun project-directory (pathname &key (state *state*))
   "#82: the repository PATHNAME is in: the nearest directory, from PATHNAME's
