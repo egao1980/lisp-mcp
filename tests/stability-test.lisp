@@ -103,8 +103,9 @@
   (with-project (root)
     (write-project-file root "x.lisp" (format nil "(defun f (x)~%  x)~%"))
     (write-project-file root "sub/y.lisp" (format nil "(defun g () 1)~%"))
-    (ok (not (nth-value 1 (edit "path" "x.lisp" "op" "replace" "locator" "(defun f ___)"
-                               "code" "(defun f (x) (1+ x))"))))
+    (multiple-value-bind (text error)
+        (edit "path" "x.lisp" "op" "replace" "locator" "(defun f ___)" "code" "(defun f (x) (1+ x))")
+      (ok (not error) text))
     (ok (member "sub/y.lisp" (cache-keys) :test #'string=) "the whole root was read")))
 
 (deftest source-cache-is-bounded
