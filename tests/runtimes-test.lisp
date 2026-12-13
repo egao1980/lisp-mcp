@@ -79,8 +79,8 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
         (ok error)
         (ok (search "needs the system repl-protocol 99.0 or newer; " text))
         (ok (search " is installed" text))))
-    (ok (equal "0.1.2" (fifth (assoc "python" lisp-mcp::*backends* :test #'equal)))
-        "python look-ups that import their context are refused")))
+    (ok (equal "0.4.0" (fifth (assoc "python" lisp-mcp::*backends* :test #'equal)))
+        "python below 0.4.0 (look-ups that import their context, no concurrent calls) is refused")))
 
 ;;; A read tool must not run code: on Python a `context` module that is not
 ;;; loaded is a plain tool error, and its top level does not run.
@@ -449,7 +449,7 @@ server ARGS (strings), in a child of this Lisp; NIL when this Lisp cannot
 start itself. The child gets this image's ASDF source registry and output
 translations (the same install tree and fasls) through a setup file it loads
 from ROOT."
-  (let ((lisp (repl-protocol::current-lisp-command))
+  (let ((lisp (repl-protocol:current-lisp-command))
         (setup (merge-pathnames "lisp-mcp-child.lisp" root)))
     (when lisp
       (with-open-file (out setup :direction :output :if-exists :supersede :external-format :utf-8)

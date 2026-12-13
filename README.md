@@ -30,6 +30,8 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 
 **Feature expressions (0.19.1, [#100](https://github.com/egao1980/lisp-mcp/issues/100)).** `edit` `replace` on the feature expression of a `#+` / `#-` form (`path:1.0`, or a `line:col` on it) writes it (lisp-source-protocol 0.4.6). Before, it failed with `invalid number of arguments: 1`. `insert` and `delete` there are refused: edit the guarded form or the whole `#+` form. Request threads take the printer and reader settings from rpc-backend-stdio 0.6.2; the server no longer passes them itself ([#102](https://github.com/egao1980/lisp-mcp/issues/102)).
 
+**Serial runtimes (0.19.3, [#104](https://github.com/egao1980/lisp-mcp/issues/104)).** Needs repl-protocol 0.11.2: calls on one connection take a per-connection turn. Swank, Slynk, Python (0.4.0), shell (0.4.0) and PowerShell (0.3.0) run calls side by side; Node.js and browser pages (CDP 0.2.2) take them one at a time, and the debug tools take turns everywhere. A debugger stop on a CDP connection is the pending call's result, so the debug tools never wait for it. Older backends are refused with the version they need. Tests use repl-protocol exports only ([#101](https://github.com/egao1980/lisp-mcp/issues/101)).
+
 **Stack or heap exhausted (0.17.0, #82).** A tool that exhausts the stack (deeply nested input) or the heap returns a tool error (`edit stopped: Control stack exhausted …`). Before, the `STORAGE-CONDITION`, which is no `ERROR`, ended the server.
 
 Claude Code:

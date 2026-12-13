@@ -115,6 +115,49 @@ source-read while a repl-eval of (sleep SLEEP) runs, and alone.
       (ok (< (third during) 2) "and does not wait for it")
       (ok (and (not (second slow)) (>= (third slow) 5)) "the repl call runs to its end"))))
 
+;;; #104: CDP is serial (REPL-CONCURRENT-P false): repl-protocol 0.11 gives its
+;;; calls one at a time. A debugger stop that comes while a call has the turn
+;;; reaches the H4b connection hook on the reader thread (a bookkeeping
+;;; reader there does not wait), is that call's result, and so frees the turn
+;;; for the debug tools: nothing waits for a timeout.
+(deftest node-hook-runs-while-a-call-has-the-turn
+  (with-runtime ("node" "repl-backend-cdp" ("node") "backend" "node" '())
+    (let* ((state lisp-mcp:*state*) (server *server*)
+           (conn (lisp-mcp::find-connection nil state))
+           (lock (bt2:make-lock)) (seen '()))
+      (ok (not (repl-protocol:repl-concurrent-p conn)) "a CDP connection is serial")
+      (setf (lisp-mcp::state-connection-hook state)
+            (lambda (name kind data)
+              (declare (ignore name data))
+              ;; on the reader thread: a reader that never takes the turn answers
+              (let ((stops (length (repl-protocol:repl-debugger-states conn))))
+                (bt2:with-lock-held (lock) (push (list kind stops) seen)))))
+      (unwind-protect
+           (progn
+             ;; a timer stops in the debugger while the slow call has the turn
+             (rcall "node" "repl-eval" "code" "setTimeout(() => { null.x }, 500); 1")
+             (destructuring-bind (slow (state-call restart))
+                 (call-on-threads
+                  (list (lambda ()
+                          (let ((*server* server))
+                            (timed 'call "repl-eval" "code" "await new Promise(r => setTimeout(() => r(7), 3000))"
+                                   "timeout" 30)))
+                        (lambda ()
+                          (sleep 1.5)
+                          (let ((*server* server))
+                            (list (timed 'call "debug-state")
+                                  (timed 'call "debug-invoke-restart" "restart" 0))))))
+               (ok (search "DEBUGGER level 1" (first slow)) "the stop is the pending call's result")
+               (ok (< (third slow) 10) (format nil "and gives the turn back (~,1F s)" (third slow)))
+               (ok (search "TypeError" (first state-call)) "debug-state sees the stop")
+               (ok (and (not (second restart)) (search "=> 7" (first restart)))
+                   "the restart takes the turn and resumes the call")
+               (ok (< (third restart) 10) (format nil "without waiting for a timeout (~,1F s)" (third restart)))
+               (let ((events (bt2:with-lock-held (lock) (reverse seen))))
+                 (ok (assoc :debug events) "the hook got :debug on the reader thread")
+                 (ok (assoc :debug-return events) "and :debug-return"))))
+        (setf (lisp-mcp::state-connection-hook state) nil)))))
+
 (deftest connection-names-are-picked-under-the-lock
   ;; #90: spawns at once get names of their own
   (with-project (root)
