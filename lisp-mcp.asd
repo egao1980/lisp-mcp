@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.17.0"
+  :version "0.18.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -16,7 +16,7 @@
                (:version "mcp-protocol" "0.3.1")
                (:version "mcp-backend-stdio" "0.2.0")
                ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
-               (:version "cl-stack-pathlib" "0.4.0")
+               (:version "cl-stack-pathlib" "0.10.3")
                ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
                (:version "logic-protocol" "0.8.0")
                (:version "logic-backend-datalog" "0.8.0"))
@@ -32,6 +32,7 @@
   :components ((:file "package")
                (:file "state")
                (:file "cache")
+               (:file "index")
                (:file "scan-forms")
                (:file "schema")
                (:file "render")
@@ -54,7 +55,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.17.0"
+  :version "0.18.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -89,6 +90,7 @@
                (:file "jobs-test")
                (:file "groups-test")
                (:file "check-test")
+               (:file "index-test")
                (:file "stability-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)

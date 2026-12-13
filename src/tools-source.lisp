@@ -147,12 +147,13 @@ close matches."
 
 (defun ensure-project-indentation (&optional pathname)
   "Learn the &body macros (roles, wrappers) of PATHNAME's repository (the
-root's without PATHNAME) unless done since the last file change: selectors,
-definition locators and outlines use them."
+root's without PATHNAME) unless no macro or package form changed since:
+selectors, definition locators and outlines use them. #91: the index reads
+only the changed files, and learning only the macro files."
   (let ((directory (if pathname (project-directory pathname) (state-root *state*))))
-    (unless (indentation-current-p directory)
-      (prepare-indentation (project-sources :progress-message "Reading" :directory directory)
-                           directory))))
+    (let ((entries (index-scope directory)))
+      (unless (indentation-current-p directory)
+        (prepare-indentation (indentation-sources entries) directory)))))
 
 (defun call-with-locator (parsed locator function)
   "Call FUNCTION with LOCATOR (a string) parsed; its locator conditions become
@@ -337,60 +338,64 @@ used, so nothing is interned."
     (format nil "~A~:[::~;:~]~A" package (src:package-exports-p model package name) name)))
 
 (define-tool "source-find-definitions"
-    (args :description "Where a symbol is defined, resolved through defpackage."
-          )
+    (args :description "Where a symbol is defined, resolved through defpackage.")
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
-    (multiple-value-bind (sources skipped) (project-sources)
-      (let* ((model (project-model sources))
-             (defs (src:find-definitions model package name :sources sources)))
-        (concatenate
-         'string
-         (if defs
-             (with-text (s)
-               (loop for (ps . entry) in defs
-                     for node = (src:outline-entry-node entry)
-                     do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
-                                (position-string ps (src:node-start node))
-                                (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-and-selector node (src:outline-entry-kind entry) (src:outline-entry-name entry)))))
-             (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length sources)))
-         (skipped-note skipped)
-         (live-section args "definitions"
-                       (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name))))))))))
+    ;; #91: the index names the files that can define it
+    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
+      (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
+        (let* ((model (scope-package-model entries (state-root *state*)))
+               (defs (src:find-definitions model package name :sources sources)))
+          (concatenate
+           'string
+           (if defs
+               (with-text (s)
+                 (loop for (ps . entry) in defs
+                       for node = (src:outline-entry-node entry)
+                       do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
+                                  (position-string ps (src:node-start node))
+                                  (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-and-selector node (src:outline-entry-kind entry) (src:outline-entry-name entry)))))
+               (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length entries)))
+           (skipped-note (append skipped missed))
+           (live-section args "definitions"
+                         (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name)))))))))))
 
 (define-tool "source-find-references"
     (args :description "References to a symbol, defpackage designators included.")
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
-    (multiple-value-bind (sources skipped) (project-sources)
-      (let* ((model (project-model sources))
-             (refs (src:find-references model package name :sources sources)))
-        (concatenate
-         'string
-         (with-text (s)
-           (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
-           (loop for (ps . node) in refs
-                 do (format s "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
-                            (position-string ps (src:node-start node)) (src:node-text node)
-                            ;; an operator: the call's selector
-                            (pattern-text (let ((parent (src:node-parent node)))
-                                            (if (and parent (eq (src:node-kind parent) :list)
-                                                     (eq node (first (src:node-forms parent))))
-                                                parent
-                                                node))))))
-         (skipped-note skipped)
-         (live-section args "who-calls"
-                       (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
-         (live-section args "who-references"
-                       (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name))))))))))
+    ;; #91: the index names the files that can refer to it
+    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
+      (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
+        (let* ((model (scope-package-model entries (state-root *state*)))
+               (refs (src:find-references model package name :sources sources)))
+          (concatenate
+           'string
+           (with-text (s)
+             (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
+             (loop for (ps . node) in refs
+                   do (format s "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
+                              (position-string ps (src:node-start node)) (src:node-text node)
+                              ;; an operator: the call's selector
+                              (pattern-text (let ((parent (src:node-parent node)))
+                                              (if (and parent (eq (src:node-kind parent) :list)
+                                                       (eq node (first (src:node-forms parent))))
+                                                  parent
+                                                  node))))))
+           (skipped-note (append skipped missed))
+           (live-section args "who-calls"
+                         (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
+           (live-section args "who-references"
+                         (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name)))))))))))
 
 (define-tool "source-packages"
     (args :description "Packages the project defines: nicknames, uses, exports, location.")
     (input-schema)
-  (let* ((sources (project-sources))
-         (packages (src:package-model-packages (project-model sources))))
+  ;; #91: from the package forms the index keeps
+  (let* ((entries (index-scope (state-root *state*) :keep nil))
+         (packages (src:package-model-packages (scope-package-model entries (state-root *state*)))))
     (if (null packages)
-        (format nil "No package definitions in ~D files~%" (length sources))
+        (format nil "No package definitions in ~D files~%" (length entries))
         (with-text (s)
           (dolist (p packages)
             (let ((ps (src:package-info-source p)) (node (src:package-info-node p)))

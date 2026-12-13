@@ -251,10 +251,18 @@ last inside it, in FILE or target_path."
       (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
               (arg-string item "target_locator") (batch-file-name target-file)))))
 
-(defun batch-sources (batch &optional (directory (state-root *state*)))
+(defun batch-sources (batch &optional (directory (state-root *state*)) name)
   "The parsed sources under DIRECTORY with BATCH's current texts in their
-place, and the files it creates. Second value: true when BATCH has changed none."
-  (let* ((all (project-sources :directory directory))
+place, and the files it creates. Second value: true when BATCH has changed none.
+#91: with NAME (upcased), only the files that may name it, the files with
+package forms and BATCH's files."
+  (let* ((all (if name
+                  (loop for (path . s) in (index-scope directory)
+                        when (or (mentions-p (summary-symbols s) name)
+                                 (summary-package-text s)
+                                 (gethash (namestring path) (batch-files batch)))
+                          append (handler-case (list (cached-source path)) (error () '())))
+                  (project-sources :directory directory)))
          (sources (mapcar (lambda (ps)
                             (let ((file (gethash (namestring (src:parsed-source-path ps)) (batch-files batch))))
                               (if file (batch-file-current file) ps)))
@@ -274,7 +282,7 @@ path only."
            (directory (if scope-path
                           (project-directory (resolve-project-path scope-path :must-exist nil))
                           (state-root *state*))))
-      (multiple-value-bind (sources unchanged) (batch-sources batch directory)
+      (multiple-value-bind (sources unchanged) (batch-sources batch directory (string-upcase name))
         (let* ((path (arg-string item "path"))
                (scope (if path
                           (remove (batch-key path) sources
