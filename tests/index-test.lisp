@@ -20,12 +20,12 @@ the last seconds."
   "Write NAME as a change half an hour ago: changed, and old enough to trust."
   (cl-stack-pathlib:set-mtime (write-project-file root name text) (- (get-universal-time) 1800)))
 
-(defun watched (function)
+(defun watched (function &key (trust-dates t))
   "→ (values FUNCTION's first value, names of the files it read, namestrings
-of the directories it listed). Every date is trusted (*RACY-WINDOW*), as
-Windows cannot backdate files."
+of the directories it listed). With TRUST-DATES every date is trusted
+(*RACY-WINDOW*), as Windows cannot backdate files."
   (progv '(lisp-mcp::*files-read* lisp-mcp::*directories-listed* lisp-mcp::*racy-window*)
-      '(() () -1000000)
+      (list () () (if trust-dates -1000000 lisp-mcp::*racy-window*))
     (let ((value (funcall function)))
       (values value
               (remove-duplicates (mapcar #'file-namestring (symbol-value 'lisp-mcp::*files-read*))
@@ -96,9 +96,15 @@ src/target.lisp, all an hour old."
       ;; a new file in a new directory is found; only it and the definition are read
       (write-project-file root "repo/src/more/extra.lisp"
                           (format nil "(in-package #:idx)~%(defun target-2 () 2)~%(defmethod target ((x integer)) x)~%"))
-      (multiple-value-bind (text read) (watched (lambda () (call "source-find-definitions" "symbol" "idx:target")))
+      (multiple-value-bind (text read)
+          ;; a directory written in this second keeps its date: look again
+          (watched (lambda () (call "source-find-definitions" "symbol" "idx:target"))
+                   :trust-dates nil)
         (ok (search "repo/src/more/extra.lisp" text) text)
-        (ok (subsetp read '("target.lisp" "extra.lisp") :test #'string=) (format nil "read ~{~A~^ ~}" read))))))
+        (if (uiop:os-windows-p)
+            (skip "Windows cannot backdate: files written in this second are read again")
+            (ok (subsetp read '("target.lisp" "extra.lisp") :test #'string=)
+                (format nil "read ~{~A~^ ~}" read)))))))
 
 (deftest index-packages-warm
   ;; #91: source-packages answers from the package forms the index keeps
