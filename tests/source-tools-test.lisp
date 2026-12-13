@@ -577,3 +577,22 @@ goes after the closing parens."
                (ok (not error) text)
                (ok (search "gone.lisp: deleted" text) text)))
         (setf (fdefinition 'lisp-mcp::project-files) real)))))
+
+(deftest edit-refuses-unknown-item-keys
+  ;; #98: dry_run inside an item was ignored, and the edit written
+  (with-project (root)
+    (let ((path (write-project-file root "src/demo.lisp" *demo*)))
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "delete" "locator" "defun caller")
+                 '("op" "delete" "locator" "defun frob" "dry_run" t))
+        (ok error "a tool error")
+        (ok (search "edits[1]: dry_run belongs to the edit call" text) text)
+        (ok (search "Nothing was written" text)))
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "delete" "locator" "defun caller" "lcoator" "x"))
+        (ok error "a tool error")
+        (ok (search "edits[0]: unknown key lcoator. An item takes " text) text))
+      (ok (equal *demo* (alexandria:read-file-into-string path)) "the file is unchanged")
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "delete" "locator" "defun caller" "expectedHash" ""))
+        (ok (not error) (format nil "another spelling of an item key is taken: ~A" text))))))

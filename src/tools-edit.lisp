@@ -355,7 +355,9 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
                     (format nil "~A ~S ~A~@[ = ~A~]" op locator (batch-file-name file) (other-selector node locator))))))))))))
 
 (defun edit-items (args)
-  "The edits argument as a list of JSON objects, or a BAD-ARGUMENT."
+  "The edits argument as a list of JSON objects, or a BAD-ARGUMENT. #98: an
+item key the item schema does not have is refused, before anything is read or
+written, with its index (a dry_run inside an item was ignored, and the edit written)."
   (let* ((edits (arg args "edits"))
          (items (cond ((hash-table-p edits) (list edits))
                       ((stringp edits) nil)
@@ -363,6 +365,9 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
                       ((listp edits) edits))))
     (unless (and items (every #'hash-table-p items))
       (error 'bad-argument :message "edits: give a list of {\"op\": …} objects, one per operation"))
+    (loop for item in items
+          for index from 0
+          do (check-item-keys item index))
     items))
 
 (defun item-op (item)
@@ -503,6 +508,26 @@ time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
                 '("symbol" "string" nil) '("package" "string" nil)
                 '("new_name" "string" "rename-symbol")
                 '("expected_hash" "string" nil)))
+
+(defparameter *edit-call-keys* '("dry_run" "compile" "connection" "verbose" "timeout" "edits")
+  "#98: arguments of the edit call itself, which an item does not take.")
+
+(defun check-item-keys (item index)
+  "#98: signal BAD-ARGUMENT for the first key of ITEM (edits[INDEX]) that is not
+an item argument (or one of its spellings, ARG-NAME-VARIANTS)."
+  (flet ((spelled (names)
+           (loop for name in names append (arg-name-variants name))))
+    (let* ((names (sort (alexandria:hash-table-keys (gethash "properties" +edit-item+)) #'string<))
+           (known (spelled names))
+           (call (spelled *edit-call-keys*)))
+      (loop for key being the hash-keys of item
+            unless (member key known :test #'string=)
+              do (error 'bad-argument
+                        :message (if (member key call :test #'string=)
+                                     (format nil "edits[~D]: ~A belongs to the edit call (next to edits), not inside an item. Nothing was written.~%"
+                                             index key)
+                                     (format nil "edits[~D]: unknown key ~A. An item takes ~{~A~^, ~}. Nothing was written.~%"
+                                             index key names)))))))
 
 (define-tool "edit"
     (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."
