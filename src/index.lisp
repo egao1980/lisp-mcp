@@ -27,10 +27,19 @@ is older than the second it was looked at in: a later write changes its date."
   (and date checked (< date (1- checked))))
 
 (defun path-stat (pathname)
-  "→ (values write-date size) of PATHNAME, symlinks followed; NIL when it is gone."
+  "→ (values write-date size) of PATHNAME, symlinks followed; NIL when it is
+gone. Where the stat fails (a platform without the binding, a directory on
+Windows) the portable calls answer; a directory's date may then be NIL."
   (handler-case (let ((s (fs:stat pathname)))
                   (values (fs:file-stat-mtime s) (fs:file-stat-size s)))
-    (error () nil)))
+    (error ()
+      (let ((true (probe-file pathname)))
+        (cond ((null true) nil)
+              ((uiop:directory-pathname-p true)
+               (values (ignore-errors (file-write-date true)) 0))
+              (t (values (file-write-date true)
+                         (with-open-file (in true :element-type '(unsigned-byte 8))
+                           (file-length in)))))))))
 
 (defstruct (file-summary (:conc-name summary-))
   "#91: what the index keeps of one file."
@@ -91,7 +100,7 @@ is older than the second it was looked at in: a later write changes its date."
     (and (stringp name) (plusp (length name)) (char= (char name 0) #\.))))
 
 (defun symlink-p (directory)
-  (eq :symlink (ignore-errors (fs:file-stat-kind (fs:stat (string-right-trim "/" (namestring directory))
+  (eq :symlink (ignore-errors (fs:file-stat-kind (fs:stat (string-right-trim "/\\" (namestring directory))
                                                           :follow-symlinks nil)))))
 
 (defun list-directory (directory)
@@ -108,7 +117,7 @@ directories that are neither hidden nor symlinks, each sorted."
 
 (defun index-listing (index directory now)
   "→ (values files subdirectories) of DIRECTORY (a pathname), listed again only
-when its write date changed."
+when its write date changed (every time when it has none)."
   (let ((key (namestring directory))
         (date (path-stat directory)))
     (bt2:with-lock-held ((index-lock index))
@@ -119,18 +128,21 @@ when its write date changed."
             (return-from index-listing (values (listing-files entry) (listing-subdirs entry))))
           (decf (index-bytes index) (listing-bytes entry))
           (remhash key (index-dirs index)))))
-    (if (null date)
-        (values '() '())
-        (multiple-value-bind (files subdirs) (list-directory directory)
-          (let ((entry (make-dir-listing :date date :checked now :files files :subdirs subdirs
-                                         :bytes (listing-size files subdirs))))
-            (bt2:with-lock-held ((index-lock index))
-              (let ((old (gethash key (index-dirs index))))
-                (when old (decf (index-bytes index) (listing-bytes old))))
-              (setf (listing-tick entry) (incf (index-clock index))
-                    (gethash key (index-dirs index)) entry)
-              (incf (index-bytes index) (listing-bytes entry))))
-          (values files subdirs)))))
+    (cond ((and (null date) (not (uiop:directory-exists-p directory)))
+           (values '() '()))
+          ((null date)
+           (list-directory directory))
+          (t
+           (multiple-value-bind (files subdirs) (list-directory directory)
+             (let ((entry (make-dir-listing :date date :checked now :files files :subdirs subdirs
+                                            :bytes (listing-size files subdirs))))
+               (bt2:with-lock-held ((index-lock index))
+                 (let ((old (gethash key (index-dirs index))))
+                   (when old (decf (index-bytes index) (listing-bytes old))))
+                 (setf (listing-tick entry) (incf (index-clock index))
+                       (gethash key (index-dirs index)) entry)
+                 (incf (index-bytes index) (listing-bytes entry))))
+             (values files subdirs))))))
 
 (defun project-files (&key (state *state*) directory)
   "Every .lisp / .asd file under DIRECTORY (default the root), sorted; hidden
