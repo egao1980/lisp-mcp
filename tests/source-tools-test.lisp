@@ -69,6 +69,31 @@ whatever the server's own features."
                (format nil "(in-package #:cl-user)~%~%#-sbcl (defun impl () :ecl)~%~%#+sbcl (list :plus)~%~%#-sbcl (list :minus)~%")))
     (ok (search "clean (4 top-level forms" (call "source-check" "path" "branches.lisp" "rules" "none")))))
 
+(deftest edits-on-feature-expressions
+  "lisp-mcp#100: replace on a #+/#- feature expression writes it; insert and
+delete there are refused; forms under #+/#- still edit."
+  (with-project (root)
+    (write-project-file root "f.lisp"
+                        (format nil "(in-package #:cl-user)~%~%#-(or cmucl dotcl) (defun impl () :other)~%~%(defun g ()~%  #+sbcl (list 1)~%  2)~%"))
+    (multiple-value-bind (text error)
+        (edit "op" "replace" "path" "f.lisp" "locator" "path:1.0" "code" "(or cmucl dotcl abcl)")
+      (ok (not error) text))
+    (multiple-value-bind (text error)
+        (edit "op" "replace" "path" "f.lisp" "locator" "line:6:4" "code" "(or sbcl ecl)")
+      (ok (not error) text))
+    (multiple-value-bind (text error) (edit "op" "delete" "path" "f.lisp" "locator" "path:1.0")
+      (ok error)
+      (ok (search "feature-conditional prefix" text)))
+    (multiple-value-bind (text error)
+        (edit "op" "insert" "path" "f.lisp" "locator" "path:1.0" "code" "abcl")
+      (ok error)
+      (ok (search "feature-conditional prefix" text)))
+    (edit "op" "replace" "path" "f.lisp" "locator" "path:2.3.1" "code" "(list 3)")
+    (edit "op" "insert" "path" "f.lisp" "locator" "path:1.1" "code" "(defun more () 1)")
+    (edit "op" "delete" "path" "f.lisp" "locator" "path:1.1")
+    (ok (equal (uiop:read-file-string (merge-pathnames "f.lisp" root))
+               (format nil "(in-package #:cl-user)~%~%(defun more () 1)~%~%(defun g ()~%  #+(or sbcl ecl) (list 3)~%  2)~%")))))
+
 (defparameter *commented-code*
   ";;; Section comment before the first inserted form.
 
