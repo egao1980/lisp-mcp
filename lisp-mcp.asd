@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.16.0"
+  :version "0.17.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -54,7 +54,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.16.0"
+  :version "0.17.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -88,7 +88,8 @@
                (:file "visibility-test")
                (:file "jobs-test")
                (:file "groups-test")
-               (:file "check-test"))
+               (:file "check-test")
+               (:file "stability-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

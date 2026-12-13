@@ -443,11 +443,12 @@ EVAL-WITHIN (seconds code) → (values text error-p answered-p)."
 ;;; #61: the same over stdio JSON-RPC against the real server, as the original
 ;;; hang was seen: MAIN in a child Lisp, driven by mcp-backend-stdio's client.
 
-(defun server-child-command (root)
-  "argv that runs lisp-mcp's MAIN over stdio, rooted at ROOT, in a child of
-this Lisp; NIL when this Lisp cannot start itself. The child gets this image's
-ASDF source registry and output translations (the same install tree and
-fasls) through a setup file it loads from ROOT."
+(defun server-child-command (root &rest args)
+  "argv that runs lisp-mcp's MAIN over stdio, rooted at ROOT, with the more
+server ARGS (strings), in a child of this Lisp; NIL when this Lisp cannot
+start itself. The child gets this image's ASDF source registry and output
+translations (the same install tree and fasls) through a setup file it loads
+from ROOT."
   (let ((lisp (repl-protocol::current-lisp-command))
         (setup (merge-pathnames "lisp-mcp-child.lisp" root)))
     (when lisp
@@ -460,7 +461,7 @@ fasls) through a setup file it loads from ROOT."
             (format out "(asdf:initialize-output-translations '~S)~%" translations))
           ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
           (format out "(let ((*standard-output* *error-output*)) (asdf:load-system \"lisp-mcp\"))~%")
-          (format out "(lisp-mcp:main :args (list \"--root\" ~S))~%" (uiop:native-namestring root))))
+          (format out "(lisp-mcp:main :args (list \"--root\" ~S~{ ~S~}))~%" (uiop:native-namestring root) args)))
       (append lisp (list "--non-interactive" "--load" (uiop:native-namestring setup))))))
 
 (defun client-caller (client &optional (timeout 300))

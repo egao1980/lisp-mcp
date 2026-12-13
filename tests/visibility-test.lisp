@@ -187,7 +187,7 @@
 ;;; sees list_changed and a new list after repl-spawn and repl-disconnect.
 (defun check-list-changed-over-stdio ()
   (with-project (root)
-    (let ((command (server-child-command root))
+    (let ((command (server-child-command root "--tool-list" "live"))
           (shell (shell-program))
           (log (merge-pathnames "server-stderr.log" root)))
       (cond ((null command) (skip "this Lisp cannot start itself (current-lisp-command)"))
@@ -317,7 +317,7 @@ sent so far, from any thread (an image's reader thread sends them)."
 
 (deftest killed-image-leaves-the-list-over-stdio
   (with-project (root)
-    (let ((command (server-child-command root))
+    (let ((command (server-child-command root "--tool-list" "live"))
           (log (merge-pathnames "server-stderr.log" root)))
       (if (null command)
           (skip "this Lisp cannot start itself (current-lisp-command)")

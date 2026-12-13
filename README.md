@@ -22,6 +22,10 @@ lisp-mcp --tools code                    # only some tool groups (see Tool group
 
 You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved inside it.
 
+**A root with many repositories (0.17.0, [#82](https://github.com/egao1980/lisp-mcp/issues/82)).** `edit`, pattern locators, `source-outline` and `source-check` read the files of the file's own repository: the nearest directory up to the root that holds `.git` (a directory, or the file a git worktree has). With no `.git` below the root they read the whole root, as before. `rename-symbol` renames in the repository of its path. `source-find-definitions`, `source-find-references` and `source-packages` still read the whole root. Parsed files are cached up to `*source-cache-limit*` source bytes (16 MB, about 400 MB of heap), least recently used first out; files that left the disk leave the cache. Before 0.17.0 every edit read every file under the root (7000 files, 10 s and 1.7 GB in a workspace), and the cache kept them all, deleted worktrees included, until the heap ran out.
+
+**Stack or heap exhausted (0.17.0, #82).** A tool that exhausts the stack (deeply nested input) or the heap returns a tool error (`edit stopped: Control stack exhausted …`). Before, the `STORAGE-CONDITION`, which is no `ERROR`, ended the server.
+
 Claude Code:
 
 ```bash
@@ -165,12 +169,13 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 
 - **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`.
 - **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool). Two connections with half each do not count.
-- **No connection:** the 16 tools that need none: `source-*`, `edit`, `output-read`, `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `job-*`.
+- **No connection** (`live`): the 16 tools that need none: `source-*`, `edit`, `output-read`, `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `job-*`.
 - **Changes.** `repl-spawn`, `repl-connect` and `repl-disconnect` update the facts. When the listed tools change, the server sends `notifications/tools/list_changed` (the `tools.listChanged` capability is declared).
 - **Dead images (0.14.2).** An image that exits or drops its socket loses its facts at once, so its tools leave the list (with `list_changed`). Swank and Slynk say so through repl-protocol 0.6.0's `:closed` event; for any backend, a call that fails with `repl-connection-error` on a closed connection does the same. The connection stays in `repl-list` as `DEAD: <reason>` until `repl-disconnect` removes it.
 - **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`).
 - **A hidden tool can still be called** (clients cache lists). It answers as before: the capability error, or "No live image".
-- **`--tool-list MODE`** (or `LISP_MCP_TOOL_LIST`): `live` (the default), `all-until-connected` (every tool until the first connection, then as `live`), `all` (every tool always, as before 0.14.0, for a client that ignores `list_changed`). `make-lisp-mcp-server` and `make-lisp-tools` take `:tool-list`.
+- **`--tool-list MODE`** (or `LISP_MCP_TOOL_LIST`): `all` (every tool always; the executable's default since 0.17.0), `live`, `all-until-connected` (every tool until the first connection, then as `live`). `make-lisp-mcp-server` and `make-lisp-tools` take `:tool-list` (default `live`).
+- **Why `all` for the executable (0.17.0, [#82](https://github.com/egao1980/lisp-mcp/issues/82), [#83](https://github.com/egao1980/lisp-mcp/issues/83)).** Claude Code tells its agents that tools which leave the list are gone (`mcp__lisp-image__* no longer available`): after the last image disconnected, agents took the server for dropped. And a running subagent does not get tools that `list_changed` adds, so after its own `repl-spawn` it never saw `repl-eval`. With `all`, a tool no connection can run answers with a tool error (`No live image: call repl-spawn …`, or the capability it lacks). Pass `--tool-list live` for a client that honours `list_changed`.
 - **The agent tool source** (`lisp-mcp/agent`) lists the same way: `list-agent-tools` gives the tools `tools/list` would show, at each step; `tool-executable-p` still covers every offered tool.
 - **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
 
