@@ -21,10 +21,15 @@ of every file it reads from disk.")
   "#91, for tests: bound to a list, the index pushes onto it the namestring of
 every directory it lists.")
 
+(defvar *racy-window* 1
+  "#91: seconds after a write in which a file or directory is looked at again
+whatever its date (a later write in that second keeps the date). Tests
+bind it negative to trust every date.")
+
 (defun stable-date-p (date checked)
   "True when something with write DATE, looked at at CHECKED (universal time),
 is older than the second it was looked at in: a later write changes its date."
-  (and date checked (< date (1- checked))))
+  (and date checked (< date (- checked *racy-window*))))
 
 (defun path-stat (pathname)
   "→ (values write-date size) of PATHNAME, symlinks followed; NIL when it is
