@@ -195,7 +195,7 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 | `repl://connections` | live connections |
 | `lisp-output://{id}` (`/lines/{start}-{end}`, `/grep/{+pattern}`) | stored text of a result that was cut short |
 
-Image output and debugger entries are also sent as log messages (`notifications/message`, logger `repl/<connection>`). Project scans, `repl-load-system`, `repl-run-tests` and whole-file `repl-compile` report progress when the request has a `progressToken`. On stdio, notifications can arrive at any time. Over HTTP they travel in the SSE response of the request that caused them; output outside a request is not delivered there.
+Image output and debugger entries are also sent as log messages (`notifications/message`, logger `repl/<connection>`), but only once the client has set a level with `logging/setLevel`, and then filtered by that level (0.19.2). Without it they reach only the `repl://` resources. Project scans, `repl-load-system`, `repl-run-tests` and whole-file `repl-compile` report progress when the request has a `progressToken`. On stdio, notifications can arrive at any time. Over HTTP they travel in the SSE response of the request that caused them; output outside a request is not delivered there.
 
 **Interactive restarts (0.9.1, repl-protocol 0.5.0).** A restart that prompts (SBCL's `USE-VALUE` on an undefined function) no longer hangs: on Swank the prompt reads end of file (a level-2 debugger), on Slynk it reads NIL. To give a value, call `(invoke-restart 'use-value …)` with `debug-eval-in-frame`. lisp-source-protocol 0.2.10 makes an overflowing number (`1d999`) a reader error on its token.
 

@@ -10,6 +10,12 @@
   (when *server*
     (mcp:mcp-log *server* level (apply #'format nil control args) :logger logger)))
 
+(defun notify-image-log (level logger control &rest args)
+  "An image event (output, debugger) as a log message: only once the client
+set a level with logging/setLevel (#105), then filtered by it."
+  (when (and *server* (mcp:mcp-server-log-level *server*))
+    (apply #'notify-log level logger control args)))
+
 (defun progress (done total control &rest args)
   "Report progress of the tool call being handled (sent only when the client
 asked for it with a progressToken)."
@@ -66,12 +72,12 @@ ended the connection, #66) marks it dead (CONNECTION-DIED) in any case."
         (case (if (or notify (eq kind :indentation)) kind :ignored)
           (:output
            (when server (mcp:notify-resources-updated server (output-uri name)))
-           (notify-log "info" (format nil "repl/~A" name) "~A" data))
+           (notify-image-log "info" (format nil "repl/~A" name) "~A" data))
           (:debug
            (when server (mcp:notify-resources-updated server (debugger-uri name)))
-           (notify-log "warning" (format nil "repl/~A" name)
-                       "~A entered the debugger (level ~A): ~A~%Use debug-state, debug-backtrace, debug-invoke-restart."
-                       name (repl:debugger-state-level data) (repl:debugger-state-condition data)))
+           (notify-image-log "warning" (format nil "repl/~A" name)
+                             "~A entered the debugger (level ~A): ~A~%Use debug-state, debug-backtrace, debug-invoke-restart."
+                             name (repl:debugger-state-level data) (repl:debugger-state-condition data)))
           (:debug-return
            (when server (mcp:notify-resources-updated server (debugger-uri name))))
           (:trace
