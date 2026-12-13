@@ -106,41 +106,57 @@
     (call "repl-spawn")
     (unwind-protect
          (collecting-notifications (sent)
-           (call "repl-eval" "code" "(progn (defun half (x) (/ x 2)) (defun quarter (x) (half (half x))))")
-           ;; live outline: which definitions the image has
-           (let ((outline (call "source-outline" "path" "demo.lisp" "live" t)))
-             (ok (search "half (x)  [path:0] [image: defined]" outline))
-             (ok (search "never-loaded ()  [path:2] [image: not loaded]" outline)))
-           (let ((refs (call "source-find-references" "symbol" "half" "live" t)))
-             (ok (search "[image] who-calls" refs))
-             (ok (search "QUARTER" refs :test #'char-equal)))
-           ;; output the image sends outside a request (what a REPL's redirected
-           ;; streams send) becomes a log message and a resource update
-           (dispatch "resources/subscribe" "uri" "repl://swank-1/output")
-           (call "repl-eval" "code" "(swank::send-to-emacs (list :write-string (format nil \"from-thread~%\")))")
-           (ok (wait-for (lambda () (find "notifications/resources/updated" sent :key #'car :test #'string=)))
-               "output resource update")
-           (ok (wait-for (lambda () (search "from-thread" (resource-text "repl://swank-1/output"))))
-               "repl://swank-1/output has the text")
-           (ok (find-if (lambda (n) (and (string= (car n) "notifications/message")
-                                         (search "from-thread" (gethash "data" (cdr n)))))
-                        sent)
-               "output log message")
-           ;; entering the debugger is announced
-           (call "repl-eval" "code" "(error \"announced\")")
-           (ok (find-if (lambda (n) (and (string= (car n) "notifications/message")
-                                         (equal "warning" (gethash "level" (cdr n)))
-                                         (search "entered the debugger" (gethash "data" (cdr n)))))
-                        sent))
-           (ok (search "announced" (resource-text "repl://swank-1/debugger")))
-           (call "debug-invoke-restart" "restart" 0)
-           (ok (search "Not in the debugger" (resource-text "repl://swank-1/debugger")))
-           ;; stepping
-           (call "repl-eval" "code" "(defun stepped (x) (declare (optimize (debug 3) (speed 0))) (let ((y (1+ x))) (* y 2)))")
-           (ok (search "DEBUGGER" (call "repl-eval" "code" "(step (stepped 1))")))
-           (ok (loop repeat 20
-                     for text = (call "debug-step" "mode" "out")
-                     thereis (search "=> 4" text))))
+           (flet ((logged (text &optional level)
+                    (find-if (lambda (n) (and (string= (car n) "notifications/message")
+                                              (or (null level) (equal level (gethash "level" (cdr n))))
+                                              (search text (gethash "data" (cdr n)))))
+                             sent))
+                  (send-output (text)
+                    (call "repl-eval" "code"
+                          (format nil "(swank::send-to-emacs (list :write-string (format nil \"~A~~%\")))" text))))
+             (call "repl-eval" "code" "(progn (defun half (x) (/ x 2)) (defun quarter (x) (half (half x))))")
+             ;; live outline: which definitions the image has
+             (let ((outline (call "source-outline" "path" "demo.lisp" "live" t)))
+               (ok (search "half (x)  [path:0] [image: defined]" outline))
+               (ok (search "never-loaded ()  [path:2] [image: not loaded]" outline)))
+             (let ((refs (call "source-find-references" "symbol" "half" "live" t)))
+               (ok (search "[image] who-calls" refs))
+               (ok (search "QUARTER" refs :test #'char-equal)))
+             ;; output the image sends outside a request (what a REPL's redirected
+             ;; streams send) updates the resource; no log message until the
+             ;; client sets a level (#105)
+             (dispatch "resources/subscribe" "uri" "repl://swank-1/output")
+             (send-output "from-thread")
+             (ok (wait-for (lambda () (find "notifications/resources/updated" sent :key #'car :test #'string=)))
+                 "output resource update")
+             (ok (wait-for (lambda () (search "from-thread" (resource-text "repl://swank-1/output"))))
+                 "repl://swank-1/output has the text")
+             (ok (not (logged "from-thread")) "no output log message without logging/setLevel")
+             ;; entering the debugger: resource only
+             (call "repl-eval" "code" "(error \"announced\")")
+             (ok (search "announced" (resource-text "repl://swank-1/debugger")))
+             (ok (find "notifications/resources/updated" sent :key #'car :test #'string=))
+             (ok (not (logged "entered the debugger")) "no debugger log message without logging/setLevel")
+             (call "debug-invoke-restart" "restart" 0)
+             (ok (search "Not in the debugger" (resource-text "repl://swank-1/debugger")))
+             ;; the client opts in: output and the debugger become log messages
+             (dispatch "logging/setLevel" "level" "info")
+             (send-output "after-set-level")
+             (ok (wait-for (lambda () (logged "after-set-level" "info"))) "output log message after setLevel")
+             (call "repl-eval" "code" "(error \"announced-again\")")
+             (ok (wait-for (lambda () (logged "entered the debugger" "warning"))) "debugger log message after setLevel")
+             (call "debug-invoke-restart" "restart" 0)
+             ;; still filtered by that level
+             (dispatch "logging/setLevel" "level" "error")
+             (send-output "filtered-out")
+             (ok (wait-for (lambda () (search "filtered-out" (resource-text "repl://swank-1/output")))))
+             (ok (not (logged "filtered-out")) "info output below the error level")
+             ;; stepping
+             (call "repl-eval" "code" "(defun stepped (x) (declare (optimize (debug 3) (speed 0))) (let ((y (1+ x))) (* y 2)))")
+             (ok (search "DEBUGGER" (call "repl-eval" "code" "(step (stepped 1))")))
+             (ok (loop repeat 20
+                       for text = (call "debug-step" "mode" "out")
+                         thereis (search "=> 4" text)))))
       (call "repl-disconnect"))))
 
 (deftest slynk-channels
