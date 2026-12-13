@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.20.0"
+  :version "0.21.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -59,7 +59,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.20.0"
+  :version "0.21.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"

@@ -24,6 +24,12 @@ the interpreter), NIL (attach only). FLOOR is the oldest version of the system
 this server drives. swank and slynk come with lisp-mcp; the others are optional
 systems, loaded when first asked for (ENSURE-BACKEND-SYSTEM).")
 
+(defparameter *default-backend* "slynk"
+  "The `backend` of repl-spawn and repl-connect when a call names none (#112).
+Slynk: a Swank image puts :SWANK on *FEATURES*, and libraries with #+swank
+code compile it into fasls a plain build then shares. Swank loads only when a
+call names it.")
+
 (defvar *backend-load-lock* (bt2:make-lock :name "lisp-mcp backend load"))
 
 (defun ensure-backend-system (backend system &optional floor)
@@ -56,15 +62,15 @@ it is older than FLOOR (a version string)."
                     (error 'backend-missing :runtime backend :system system))))))))
 
 (defun backend-entry (name)
-  "The *BACKENDS* entry of the `backend` value NAME (default swank)."
-  (or (assoc (or name "swank") *backends* :test #'string-equal)
+  "The *BACKENDS* entry of the `backend` value NAME (default *DEFAULT-BACKEND*)."
+  (or (assoc (or name *default-backend*) *backends* :test #'string-equal)
       (error 'bad-argument :message (format nil "Unknown backend ~A (~{~A~^, ~})"
                                             name (mapcar #'first *backends*)))))
 
 (defun backend-named (name &rest initargs)
-  "A repl-protocol backend for the `backend` value NAME (default swank), made
-with INITARGS. Signals BACKEND-MISSING when its system is not installed or is
-older than the entry's floor."
+  "A repl-protocol backend for the `backend` value NAME (default
+*DEFAULT-BACKEND*), made with INITARGS. Signals BACKEND-MISSING when its system
+is not installed or is older than the entry's floor."
   (destructuring-bind (backend system constructor spawn &optional floor) (backend-entry name)
     (declare (ignore spawn))
     (apply (uiop:find-symbol* constructor (ensure-backend-system backend system floor)) initargs)))
@@ -166,7 +172,7 @@ root or its `directory` (SPAWN-DIRECTORY): a Lisp image (SPAWN-IMAGE-FOR-ROOT;
 in a cl-repo project directory under `cl-repo run` there), or another
 runtime's interpreter (`command`: program and leading arguments; for a shell
 `program`)."
-  (let* ((name (arg-string args "backend" "swank"))
+  (let* ((name (arg-string args "backend" *default-backend*))
          (root (spawn-directory (arg-string args "directory")))
          (command (let ((c (arg-string args "command")))
                     (and c (uiop:split-string c :separator " "))))
@@ -183,14 +189,14 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
 (define-tool "repl-spawn"
     (args :description "Start a fresh session and connect: an SBCL image (Swank or Slynk), Python, Node.js, a shell or PowerShell."
           :kind :write)
-    (input-schema '("backend" "string" "Default swank" :enum ("swank" "slynk" "python" "node" "shell" "powershell"))
+    (input-schema '("backend" "string" "Default slynk; swank only when named" :enum ("swank" "slynk" "python" "node" "shell" "powershell"))
                   '("name" "string" nil)
                   '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --); python, node, powershell: the interpreter")
                   '("program" "string" "shell: bash (default), zsh, sh, a path")
                   '("directory" "string" "Subdirectory of the root to start in"))
   (let ((c (spawn-session args)))
     (multiple-value-bind (c name)
-        (add-connection (arg-string args "name") c :prefix (arg-string args "backend" "swank"))
+        (add-connection (arg-string args "name") c :prefix (arg-string args "backend" *default-backend*))
       (render-connection name c))))
 
 (define-tool "repl-connect"
@@ -198,11 +204,11 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
           :kind :write)
     (input-schema '("port" "integer" nil)
                   '("host" "string" "Default 127.0.0.1")
-                  '("backend" "string" "Default swank" :enum ("swank" "slynk" "python" "powershell" "node" "page"))
+                  '("backend" "string" "Default slynk" :enum ("swank" "slynk" "python" "powershell" "node" "page"))
                   '("token" "string" "The helper's token")
                   '("url" "string" "The inspector's ws:// URL")
                   '("name" "string" nil))
-  (let* ((backend-name (arg-string args "backend" "swank"))
+  (let* ((backend-name (arg-string args "backend" *default-backend*))
          (port (arg-int args "port"))
          (token (arg-string args "token"))
          (url (arg-string args "url"))

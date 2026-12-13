@@ -14,8 +14,8 @@ A Common Lisp [MCP](https://modelcontextprotocol.io) server with three layers. B
 ros install egao1980/lisp-mcp            # or put the checkout on the ASDF path
 lisp-mcp --root ~/src/my-project         # stdio
 lisp-mcp --transport http --port 3000    # Streamable HTTP (loads lisp-mcp/http)
-lisp-mcp --spawn swank                   # start with a fresh SBCL+Swank image attached
-lisp-mcp --attach 127.0.0.1:4005         # or attach to your running SLIME / Sly (--backend slynk)
+lisp-mcp --spawn slynk                   # start with a fresh SBCL+Slynk image attached
+lisp-mcp --attach 127.0.0.1:4005         # or attach to your running Sly (--backend swank for SLIME)
 lisp-mcp --spawn python                  # or start with a Python session (node, shell, powershell)
 lisp-mcp --tools code                    # only some tool groups (see Tool groups)
 ```
@@ -33,6 +33,8 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 **Serial runtimes (0.19.3, [#104](https://github.com/egao1980/lisp-mcp/issues/104)).** Needs repl-protocol 0.11.2: calls on one connection take a per-connection turn. Swank, Slynk, Python (0.4.0), shell (0.4.0) and PowerShell (0.3.0) run calls side by side; Node.js and browser pages (CDP 0.2.2) take them one at a time, and the debug tools take turns everywhere. A debugger stop on a CDP connection is the pending call's result, so the debug tools never wait for it. Older backends are refused with the version they need. Tests use repl-protocol exports only ([#101](https://github.com/egao1980/lisp-mcp/issues/101)).
 
 **Inspector handles (0.20.0, [#109](https://github.com/egao1980/lisp-mcp/issues/109)).** An image has one inspector per connection, so an inspect sequence spread over several requests could interleave with another client's. `inspect`, `inspect-condition`, `inspect-frame-var` and `inspect-history` now name a handle on the title line (`[inspector i3]`); `inspect-part`, `inspect-action` and `inspect-back` take it as `inspector`. A call with a handle runs under the connection's turn; when another call moved the inspector since, the view is built again first (its root, then the parts it took), so the call acts on the view that handle last showed. On a Lisp image `inspect` with code evaluates once and keeps the value, so a rebuild never runs the code again; other runtimes run it again. After `inspect-action` a handle cannot be rebuilt: once another call moves the inspector, it answers `Inspector i3 … call inspect again`. Calls without `inspector` act on the current view, as before. Handles are per server: two servers attached to one image still share its inspector. Needs repl-protocol 0.12.2, whose `repl-eval-in-frame` gives the bare value on Swank too ([repl-protocol#68](https://github.com/egao1980/repl-protocol/issues/68)).
+
+**Slynk by default (0.21.0, [#112](https://github.com/egao1980/lisp-mcp/issues/112)).** `repl-spawn` and `repl-connect` (and `--attach`) use `backend` slynk when a call names none. Swank loads only when a call says `backend swank`. A Swank image has `:swank` on `*features*` while it compiles libraries, and a `#+swank` form (clack's handler) went into fasls a plain build shares. Connections of a default spawn are named `slynk-N`. To keep Swank, pass `backend swank` (`--attach … --backend swank` for SLIME).
 
 **Stack or heap exhausted (0.17.0, #82).** A tool that exhausts the stack (deeply nested input) or the heap returns a tool error (`edit stopped: Control stack exhausted …`). Before, the `STORAGE-CONDITION`, which is no `ERROR`, ended the server.
 
@@ -146,7 +148,7 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 
 | `backend` | Needs | System | `repl-spawn` | `repl-connect` |
 |-----------|-------|--------|--------------|----------------|
-| `swank`, `slynk` | SBCL (`ros`) | comes with lisp-mcp | yes | `port` |
+| `slynk` (default), `swank` | SBCL (`ros`) | comes with lisp-mcp | yes | `port` |
 | `python` | `python3` 3.9+ | [`repl-backend-python`](https://github.com/egao1980/repl-backend-python) | yes; `command` picks the interpreter (`uv run python`) | `port` + `token` of a running helper |
 | `node` | `node` | [`repl-backend-cdp`](https://github.com/egao1980/repl-backend-cdp) | yes | `url`: the `ws://…` URL that `node --inspect` prints |
 | `page` | Chrome, Chromium or Edge with `--remote-debugging-port` | same | no | `url`: the page's or the browser's `ws://…` URL |
@@ -280,7 +282,7 @@ lisp-mcp lints itself this way (0.14.1): the `lint` job in `.github/workflows/te
 ## Test
 
 ```bash
-cl-repo test   # spawns SBCL+Swank and SBCL+Slynk images
+cl-repo test   # spawns SBCL+Slynk and SBCL+Swank images
 ```
 
 The runtime tests (`tests/runtimes-test.lisp`) spawn Python, Node.js, bash, zsh and PowerShell through the tool handlers. Each runs when its program is on `PATH` and its backend system is installed, and is skipped with the reason otherwise. They print every call and its answer.
