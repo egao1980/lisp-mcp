@@ -30,10 +30,12 @@ the least recently used files are dropped (and read again when asked for).")
   (or (state-source-cache state)
       (setf (state-source-cache state) (make-instance 'source-cache))))
 
-(defun cached-source (pathname &key (state *state*))
+(defun cached-source (pathname &key (state *state*) (keep t))
   "Parsed source of PATHNAME, re-read only when the file changed. #91: its
 write date and size come from one stat, and a file read in the second it
-was written is read again (a later write that second keeps its date)."
+was written is read again (a later write that second keeps its date).
+KEEP NIL reads a file that is not cached without caching it: a scan of the
+whole root does not push out the files edits work on."
   (let* ((cache (state-cache state))
          (key (namestring pathname))
          (now (get-universal-time)))
@@ -42,18 +44,20 @@ was written is read again (a later write that second keeps its date)."
         (let ((entry (gethash key (cache-entries cache))))
           (destructuring-bind (&optional old-date old-length parsed tick checked) entry
             (declare (ignore tick))
-            (if (and parsed date (eql old-date date) (eql old-length length) (stable-date-p date checked))
-                (progn (setf (fourth entry) (incf (cache-clock cache)))
-                  parsed)
-                (let ((fresh (src:read-source-file pathname)))
-                  (unless (eq *files-read* :off) (push key *files-read*))
-                  (when entry (decf (cache-bytes cache) old-length))
-                  (setf (gethash key (cache-entries cache))
-                        (list date (or length 0) fresh (incf (cache-clock cache)) now))
-                  (incf (cache-bytes cache) (or length 0))
-                  (incf (cache-generation cache))
-                  (trim-cache-locked cache)
-                  fresh))))))))
+            (when (and parsed date (eql old-date date) (eql old-length length) (stable-date-p date checked))
+              (setf (fourth entry) (incf (cache-clock cache)))
+              (return-from cached-source parsed)))))
+      (let ((fresh (src:read-source-file pathname)))
+        (unless (eq *files-read* :off) (push key *files-read*))
+        (when keep
+          (bt2:with-lock-held ((cache-lock cache))
+            (drop-entry-locked cache key)
+            (setf (gethash key (cache-entries cache))
+                  (list date (or length 0) fresh (incf (cache-clock cache)) now))
+            (incf (cache-bytes cache) (or length 0))
+            (incf (cache-generation cache))
+            (trim-cache-locked cache)))
+        fresh))))
 
 (defun drop-entry-locked (cache key)
   "Remove KEY's entry; CACHE-LOCK is held. → true when there was one."

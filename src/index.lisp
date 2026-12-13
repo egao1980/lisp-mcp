@@ -104,7 +104,7 @@ directories that are neither hidden nor symlinks, each sorted."
                                (uiop:subdirectories directory))))))
 
 (defun listing-size (files subdirs)
-  (+ 96 (loop for p in (append files subdirs) sum (+ 160 (* 4 (length (namestring p)))))))
+  (+ 96 (loop for p in (append files subdirs) sum (+ 64 (* 4 (length (namestring p)))))))
 
 (defun index-listing (index directory now)
   "→ (values files subdirectories) of DIRECTORY (a pathname), listed again only
@@ -230,7 +230,7 @@ in it is the same line and column in PARSED."
                         (list (mapcar #'cdr (src:source-packages parsed)) package-text macros))
        :bytes (+ 256 (* 8 (+ (length symbols) (length package-symbols)))
                  ;; the text, and the parsed package forms when they are made
-                 (* 34 (length package-text))
+                 (* 12 (length package-text))
                  (loop for m in macros sum (* 4 (length m))))))))
 
 (defun install-summary (index key summary)
@@ -262,8 +262,9 @@ in it is the same line and column in PARSED."
       (let ((s (gethash (namestring pathname) (index-files index))))
         (when s (setf (summary-date s) nil))))))
 
-(defun ensure-summary (index pathname &key (state *state*))
-  "PATHNAME's summary, made again (the file read) only when the file changed."
+(defun ensure-summary (index pathname &key (state *state*) (keep t))
+  "PATHNAME's summary, made again (the file read) only when the file changed.
+KEEP as for CACHED-SOURCE."
   (let ((key (namestring pathname))
         (now (get-universal-time)))
     (multiple-value-bind (date size) (path-stat pathname)
@@ -277,7 +278,7 @@ in it is the same line and column in PARSED."
                      (stable-date-p date (summary-checked s)))
             (setf (summary-tick s) (incf (index-clock index)))
             (return-from ensure-summary s))))
-      (let ((fresh (handler-case (summarize-source (cached-source pathname :state state) date size now)
+      (let ((fresh (handler-case (summarize-source (cached-source pathname :state state :keep keep) date size now)
                      (error (e)
                        (forget-source pathname :state state)
                        (make-file-summary :date date :size size :checked now :bytes 256
@@ -313,10 +314,11 @@ down to nine tenths of it."
                        (remhash key (index-dirs index)))))
         (setf (index-models index) '())))))
 
-(defun index-scope (directory &key (state *state*) (progress-message "Indexing"))
+(defun index-scope (directory &key (state *state*) (progress-message "Indexing") (keep t))
   "#91: the summaries of the Lisp files under DIRECTORY, a file read only when
 it changed. → (values ((pathname . summary) …) skipped), SKIPPED as
-PROJECT-SOURCES gives it."
+PROJECT-SOURCES gives it. KEEP NIL (a scan of the root) leaves the files it
+reads out of the parsed-source cache."
   (let* ((index (state-index state))
          (files (project-files :state state :directory directory))
          (skipped '()))
@@ -325,10 +327,10 @@ PROJECT-SOURCES gives it."
     (let ((entries (call-with-progress
                     files progress-message
                     (lambda (file)
-                      (let ((summary (ensure-summary index file :state state)))
+                      (let ((summary (ensure-summary index file :state state :keep keep)))
                         (if (summary-error summary)
                             (progn (push (cons (relative-name file :state state) (summary-error summary)) skipped)
-                                   nil)
+                              nil)
                             (cons file summary)))))))
       (trim-index index)
       (values (remove nil entries) (nreverse skipped)))))

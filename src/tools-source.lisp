@@ -342,7 +342,7 @@ used, so nothing is interned."
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can define it
-    (multiple-value-bind (entries skipped) (index-scope (state-root *state*))
+    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
       (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
         (let* ((model (scope-package-model entries (state-root *state*)))
                (defs (src:find-definitions model package name :sources sources)))
@@ -365,7 +365,7 @@ used, so nothing is interned."
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can refer to it
-    (multiple-value-bind (entries skipped) (index-scope (state-root *state*))
+    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
       (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
         (let* ((model (scope-package-model entries (state-root *state*)))
                (refs (src:find-references model package name :sources sources)))
@@ -392,7 +392,7 @@ used, so nothing is interned."
     (args :description "Packages the project defines: nicknames, uses, exports, location.")
     (input-schema)
   ;; #91: from the package forms the index keeps
-  (let* ((entries (index-scope (state-root *state*)))
+  (let* ((entries (index-scope (state-root *state*) :keep nil))
          (packages (src:package-model-packages (scope-package-model entries (state-root *state*)))))
     (if (null packages)
         (format nil "No package definitions in ~D files~%" (length entries))
