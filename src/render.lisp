@@ -219,18 +219,20 @@ under it): failures, test names and the summary stay."
                 (t (setf skip-indent nil)
                    (write-line line out))))))))
 
-(defun render-inspector (view)
+(defun render-inspector (view &optional handle)
+  "VIEW as text; HANDLE (an inspector handle id, #109) is named on the title line."
   (if (typep view 'repl:debugger-state)
       (render-debugger view)
       (with-text (s)
-        (format s "~A~%" (repl:inspector-view-title view))
+        (format s "~A~@[  [inspector ~A]~]~%" (repl:inspector-view-title view) handle)
         (dolist (p (repl:inspector-view-parts view))
           (ecase (repl:inspector-part-kind p)
             (:text (write-string (repl:inspector-part-text p) s))
             (:value (format s "[~A]{~D}" (repl:inspector-part-text p) (repl:inspector-part-index p)))
             (:action (format s "<~A>{action ~D}" (repl:inspector-part-text p) (repl:inspector-part-index p)))))
         (when *verbose*
-          (format s "~&(inspect-part {\"index\": n} follows [value]{n}; inspect-action runs <action>)~%")))))
+          (format s "~&(inspect-part {\"index\": n} follows [value]{n}; inspect-action runs <action>; pass inspector: ~A so other clients' inspect calls do not move your view)~%"
+                  (or handle "the handle"))))))
 
 (defun lisp-file-name-p (file)
   "True when FILE (a namestring from a session) is named like Lisp source."
