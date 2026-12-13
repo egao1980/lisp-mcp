@@ -89,6 +89,7 @@
                (:file "jobs-test")
                (:file "groups-test")
                (:file "check-test")
+               (:file "index-test")
                (:file "stability-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
