@@ -6,7 +6,7 @@
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.4.5")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.10.3")
+               (:version "repl-protocol" "0.10.5")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.0")

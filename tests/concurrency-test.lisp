@@ -34,9 +34,10 @@ tail when FUNCTION does not return."
                                   :era :legacy :name "lisp-mcp-test"))
          (done nil))
     (unwind-protect
-         (progn (mcp:mcp-initialize client)
-                (multiple-value-prog1 (funcall function (client-caller client))
-                  (setf done t)))
+         (progn
+           (mcp:mcp-initialize client)
+           (multiple-value-prog1 (funcall function (client-caller client))
+             (setf done t)))
       (mcp-backend-stdio:close-stdio-mcp-client client :timeout 10)
       (unless done
         (format t "~&    [server] stderr tail:~%~A~%" (log-tail log))))))
