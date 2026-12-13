@@ -421,7 +421,7 @@ EVAL-WITHIN (seconds code) → (values text error-p answered-p)."
   (ok (search "SBCL" (rcall "lisp" "repl-spawn")) "a Lisp image spawned")
   (unwind-protect
        (progn
-         (ok (search "*swank-" (rcall "lisp" "repl-list")))
+         (ok (search "*slynk-" (rcall "lisp" "repl-list")))
          (ok (search "=> \"" (rcall "lisp" "repl-eval" "code" "(lisp-implementation-version)")))
          (multiple-value-bind (text error answered) (funcall eval-within 90 "(/ 1 0)")
            (declare (ignore error))

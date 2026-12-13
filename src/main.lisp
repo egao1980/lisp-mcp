@@ -38,7 +38,8 @@
 
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
-[--spawn swank|slynk|python|node|shell|powershell] [--attach HOST:PORT] [--backend swank|slynk]
+[--spawn slynk|swank|python|node|shell|powershell] [--attach HOST:PORT] [--backend slynk|swank]
+(--attach backend: default slynk, *DEFAULT-BACKEND*)
 [--max-output-lines N] [--max-output-chars N] (or LISP_MCP_MAX_OUTPUT_LINES / _CHARS)
 [--verbose] (or LISP_MCP_VERBOSE=1): verbose output by default.
 [--tools GROUPS] (or LISP_MCP_TOOLS): comma list of source, edit, output, repl,

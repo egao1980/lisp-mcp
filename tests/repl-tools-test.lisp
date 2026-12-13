@@ -73,7 +73,7 @@
 ;;; 0.8.0: what a Lisp image says about itself, `context`, and trace.
 (deftest lisp-image-capabilities-context-and-trace
   (with-project (root)
-    (call "repl-spawn")
+    (call "repl-spawn" "backend" "swank")
     (unwind-protect
          (progn
            (let ((list (call "repl-list")))
@@ -103,7 +103,7 @@
   (with-project (root)
     (write-project-file root "demo.lisp"
                         (format nil "(defun half (x) (/ x 2))~%~%(defun quarter (x) (half (half x)))~%~%(defun never-loaded () 0)~%"))
-    (call "repl-spawn")
+    (call "repl-spawn" "backend" "swank")
     (unwind-protect
          (collecting-notifications (sent)
            (flet ((logged (text &optional level)
@@ -159,6 +159,22 @@
                          thereis (search "=> 4" text)))))
       (call "repl-disconnect"))))
 
+;;; #112: no backend is Slynk; Swank loads only when a call names it, so a
+;;; default image never has :SWANK on *FEATURES* while it compiles libraries.
+(deftest default-backend-is-slynk
+  (with-project (root)
+    (ok (search "slynk-1" (call "repl-spawn")))
+    (unwind-protect
+         (progn
+           (ok (search "*slynk-1: common-lisp SBCL" (call "repl-list")))
+           (ok (search "=> NIL" (call "repl-eval" "code" "(find-package \"SWANK\")")) "no SWANK package")
+           (ok (search "=> NIL" (call "repl-eval" "code" "(find :swank *features*)")) "no :SWANK feature"))
+      (call "repl-disconnect"))
+    (ok (search "swank-1" (call "repl-spawn" "backend" "swank")))
+    (unwind-protect
+         (ok (search "=> T" (call "repl-eval" "code" "(and (find-package \"SWANK\") t)")) "swank on request")
+      (call "repl-disconnect"))))
+
 (deftest slynk-channels
   (with-project (root)
     (call "repl-spawn" "backend" "slynk")
@@ -173,7 +189,7 @@
            (ok (search "Closed channel-1" (call "repl-channel-close" "channel" "channel-1"))))
       (call "repl-disconnect"))
     ;; Swank has no channels
-    (call "repl-spawn")
+    (call "repl-spawn" "backend" "swank")
     (unwind-protect
          (multiple-value-bind (text error) (call "repl-channel-open")
            (ok error)

@@ -60,7 +60,7 @@
 (deftest live-observe-attached-image
   (with-tools (full root) '()
     (tool full "repl-spawn")
-    (let* ((r (tool full "repl-eval" "code" "(swank:create-server :port 0 :dont-close t)"))
+    (let* ((r (tool full "repl-eval" "code" "(slynk:create-server :port 0 :dont-close t)"))
            (port (parse-integer r :start (+ 3 (search "=> " r)) :junk-allowed t)))
       (ok (integerp port))
       (with-tools (watch root2 :mode :observe) '()
@@ -103,11 +103,11 @@
   ;; #22: an observer attached to the image does not take the debugger of a
   ;; background thread from the owner's connection
   (with-tools (full root) '()
-    (tool full "repl-spawn")
+    (tool full "repl-spawn" "backend" "swank")
     (let* ((r (tool full "repl-eval" "code" "(swank:create-server :port 0 :dont-close t)"))
            (port (parse-integer r :start (+ 3 (search "=> " r)) :junk-allowed t)))
       (with-tools (watch root2 :mode :observe) '()
-        (ok (stringp (tool watch "repl-connect" "port" port)))
+        (ok (stringp (tool watch "repl-connect" "port" port "backend" "swank")))
         (tool full "repl-eval" "code"
               "(progn (sb-thread:make-thread (lambda () (sleep 1) (restart-case (error \"prod boom\") (retry-later () 7))) :name \"prod-worker\") t)")
         (ok (wait-until (lambda () (has "prod boom" (tool full "debug-state"))))
