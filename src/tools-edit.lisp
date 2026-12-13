@@ -355,7 +355,9 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
                     (format nil "~A ~S ~A~@[ = ~A~]" op locator (batch-file-name file) (other-selector node locator))))))))))))
 
 (defun edit-items (args)
-  "The edits argument as a list of JSON objects, or a BAD-ARGUMENT."
+  "The edits argument as a list of JSON objects, or a BAD-ARGUMENT. #98: an
+item key the item schema does not have is refused, before anything is read or
+written, with its index (a dry_run inside an item was ignored, and the edit written)."
   (let* ((edits (arg args "edits"))
          (items (cond ((hash-table-p edits) (list edits))
                       ((stringp edits) nil)
@@ -363,6 +365,9 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
                       ((listp edits) edits))))
     (unless (and items (every #'hash-table-p items))
       (error 'bad-argument :message "edits: give a list of {\"op\": …} objects, one per operation"))
+    (loop for item in items
+          for index from 0
+          do (check-item-keys item index))
     items))
 
 (defun item-op (item)
@@ -415,10 +420,16 @@ text lacks."
           (multiple-value-bind (added removed) (diff-line-counts diff)
             (format s " (+~D -~D lines)~%" added removed))))))
 
+(defvar *edit-lock* (bt2:make-lock :name "lisp-mcp edit")
+  "#90: tool calls run at once. An edit reads its files, plans and writes them
+holding this lock, so two edits of one file both land: the second reads what
+the first wrote. Compiling (compile=true) happens after, without it.")
+
 (defun write-batch (batch args)
   "Write (with dry_run: show) every file BATCH changed. All of them are checked
 against the disk first, so a stale file stops the call before any write; each
-write is atomic, but a failure between two files' writes leaves the first."
+write is atomic, but a failure between two files' writes leaves the first.
+→ the result text, and the files to compile (compile=true) once written."
   (let ((files (loop for key in (reverse (batch-order batch))
                      for file = (gethash key (batch-files batch))
                      when (or (null (batch-file-original file)) (batch-file-plans file)) collect file))
@@ -437,19 +448,17 @@ write is atomic, but a failure between two files' writes leaves the first."
                              (src:parsed-source-hash original)))
                  (error 'bad-argument :message (format nil "~A changed on disk during the call. Nothing was written; retry.~%"
                                                        (batch-file-name file))))))))
-    (with-text (s)
-      (handler-bind ((src:stale-source
-                       (lambda (c)
-                         (declare (ignore c))
-                         (error 'bad-argument
-                                :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
-                                                 (reverse written))))))
-        (dolist (file files)
-          (write-string (write-batch-file file dry-run) s)
-          (push (batch-file-name file) written)))
-      (when (and (not dry-run) (arg-bool args "compile"))
-        (dolist (file files)
-          (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s))))))
+    (values (with-text (s)
+              (handler-bind ((src:stale-source
+                               (lambda (c)
+                                 (declare (ignore c))
+                                 (error 'bad-argument
+                                        :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
+                                                         (reverse written))))))
+                (dolist (file files)
+                  (write-string (write-batch-file file dry-run) s)
+                  (push (batch-file-name file) written))))
+            (and (not dry-run) (arg-bool args "compile") files))))
 
 (defun edit-scope-file (items args)
   "The file of the first of ITEMS that names one, as a pathname, or NIL: its
@@ -461,25 +470,31 @@ repository is where the edit learns indentation (#82)."
 
 (defun run-edits (args)
   "The edit tool: ARGS's edits in order on in-memory texts, each verified, then
-every changed file written; one failure writes nothing."
-  (let* ((items (edit-items args))
-         (batch (make-edit-batch))
-         (ops (loop for item in items
-                    for i from 0
-                    collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
-                              (item-op item))))
-         (lines (flet ((run ()
-                         (loop for item in items
-                               for op in ops
-                               for i from 0
-                               collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
-                                         (format nil "~D ~A" i (run-item batch op item args))))))
-                  (if (every (lambda (op) (string= op "new-file")) ops)
-                      (run)
-                      (indented-for-project #'run (edit-scope-file items args))))))
+every changed file written; one failure writes nothing. Edits run one at a
+time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
+  (multiple-value-bind (text compile-files)
+      (bt2:with-lock-held (*edit-lock*)
+        (let* ((items (edit-items args))
+               (batch (make-edit-batch))
+               (ops (loop for item in items
+                          for i from 0
+                          collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
+                                    (item-op item))))
+               (lines (flet ((run ()
+                               (loop for item in items
+                                     for op in ops
+                                     for i from 0
+                                     collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
+                                               (format nil "~D ~A" i (run-item batch op item args))))))
+                        (if (every (lambda (op) (string= op "new-file")) ops)
+                            (run)
+                            (indented-for-project #'run (edit-scope-file items args))))))
+          (multiple-value-bind (written compile-files) (write-batch batch args)
+            (values (format nil "~{~A~%~}~A" lines written) compile-files))))
     (with-text (s)
-      (format s "~{~A~%~}" lines)
-      (write-string (write-batch batch args) s))))
+      (write-string text s)
+      (dolist (file compile-files)
+        (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s)))))
 
 (defparameter +edit-item+
   (input-schema (list "op" "string" nil :required t :enum *edit-ops*)
@@ -493,6 +508,26 @@ every changed file written; one failure writes nothing."
                 '("symbol" "string" nil) '("package" "string" nil)
                 '("new_name" "string" "rename-symbol")
                 '("expected_hash" "string" nil)))
+
+(defparameter *edit-call-keys* '("dry_run" "compile" "connection" "verbose" "timeout" "edits")
+  "#98: arguments of the edit call itself, which an item does not take.")
+
+(defun check-item-keys (item index)
+  "#98: signal BAD-ARGUMENT for the first key of ITEM (edits[INDEX]) that is not
+an item argument (or one of its spellings, ARG-NAME-VARIANTS)."
+  (flet ((spelled (names)
+           (loop for name in names append (arg-name-variants name))))
+    (let* ((names (sort (alexandria:hash-table-keys (gethash "properties" +edit-item+)) #'string<))
+           (known (spelled names))
+           (call (spelled *edit-call-keys*)))
+      (loop for key being the hash-keys of item
+            unless (member key known :test #'string=)
+              do (error 'bad-argument
+                        :message (if (member key call :test #'string=)
+                                     (format nil "edits[~D]: ~A belongs to the edit call (next to edits), not inside an item. Nothing was written.~%"
+                                             index key)
+                                     (format nil "edits[~D]: unknown key ~A. An item takes ~{~A~^, ~}. Nothing was written.~%"
+                                             index key names)))))))
 
 (define-tool "edit"
     (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."

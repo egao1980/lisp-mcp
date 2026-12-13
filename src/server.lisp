@@ -88,7 +88,7 @@ when an image group is on too.")
 (defun register-image-resources (server)
   (flet ((connection-names (name value)
            (declare (ignore name))
-           (complete-prefix (sort (alexandria:hash-table-keys (state-connections *state*)) #'string<) value)))
+           (complete-prefix (mapcar #'car (connections-snapshot)) value)))
     (mcp:register-resource-template
      server
      (mcp:make-mcp-resource-template

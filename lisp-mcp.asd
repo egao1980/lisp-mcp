@@ -1,20 +1,23 @@
 (defsystem "lisp-mcp"
-  :version "0.18.1"
+  :version "0.19.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.4.5")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.10.3")
+               (:version "repl-protocol" "0.10.5")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.0")
                (:version "repl-backend-slynk" "0.3.0")
                (:version "process-protocol" "0.6.0")
                (:version "process-backend-uiop" "0.3.7")
-               (:version "mcp-protocol" "0.3.1")
-               (:version "mcp-backend-stdio" "0.2.0")
+               (:version "mcp-protocol" "0.4.1")
+               (:version "mcp-backend-stdio" "0.4.0")
+               ;; #90: concurrent serve (0.4.0); 0.6.1 answers a handler's serious-condition
+               ;; with -32603 and fixes the barrier at EOF
+               (:version "rpc-backend-stdio" "0.6.1")
                ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
                (:version "cl-stack-pathlib" "0.10.3")
                ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
@@ -55,7 +58,7 @@
                "http-server-backend-hunchentoot"))
 
 (defsystem "lisp-mcp/check"
-  :version "0.18.1"
+  :version "0.19.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -74,7 +77,7 @@
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
                ;; #61: the client end, to drive a child server over stdio
-               (:version "mcp-protocol" "0.4.0") (:version "mcp-backend-stdio" "0.3.0"))
+               (:version "mcp-protocol" "0.4.1") (:version "mcp-backend-stdio" "0.4.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -87,6 +90,10 @@
                (:file "runtimes-test")
                ;; 0.14.0 (#43): uses runtimes-test's stdio helpers
                (:file "visibility-test")
+               ;; #90: concurrent tool calls; uses the stdio and fake-connection helpers
+               (:file "concurrency-test")
+               ;; #87, #94: ECL, CCL, ABCL images (skipped when Roswell has none)
+               (:file "other-lisps-test")
                (:file "jobs-test")
                (:file "groups-test")
                (:file "check-test")

@@ -188,10 +188,10 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                   '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --); python, node, powershell: the interpreter")
                   '("program" "string" "shell: bash (default), zsh, sh, a path")
                   '("directory" "string" "Subdirectory of the root to start in"))
-  (let* ((c (spawn-session args))
-         (name (or (arg-string args "name") (fresh-connection-name (arg-string args "backend" "swank")))))
-    (add-connection name c)
-    (render-connection name c)))
+  (let ((c (spawn-session args)))
+    (multiple-value-bind (c name)
+        (add-connection (arg-string args "name") c :prefix (arg-string args "backend" "swank"))
+      (render-connection name c))))
 
 (define-tool "repl-connect"
     (args :description "Attach to a running Swank or Slynk server (port), python or powershell helper (port, token), node or page (url)."
@@ -215,10 +215,9 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                ;; no session exists yet, so there is no capability list to show
                (repl:repl-not-supported ()
                  (error 'bad-argument
-                        :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name)))))
-          (name (or (arg-string args "name") (fresh-connection-name "attached"))))
-      (add-connection name c)
-      (render-connection name c))))
+                        :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name))))))
+      (multiple-value-bind (c name) (add-connection (arg-string args "name") c :prefix "attached")
+        (render-connection name c)))))
 
 (define-tool "repl-list" (args :description "Live connections: language, version, context, capabilities; the default one is marked *. tool: why it is hidden.")
     (input-schema '("tool" "string" nil))
@@ -226,17 +225,17 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
     ;; 0.14.0 (#43): the visibility program's proof, in words
     (tool-visibility-text tool)
     (with-text (s)
-      (let ((default (state-default-connection *state*)))
-        (if (zerop (hash-table-count (state-connections *state*)))
+      ;; #90: a snapshot, so the images are asked outside the state lock
+      (multiple-value-bind (connections default) (connections-snapshot)
+        (if (null connections)
             (format s "No connections. Use repl-spawn or repl-connect.~%")
-            (maphash (lambda (name c)
-                       (format s "~:[ ~;*~]~A" (equal name default)
-                               (alexandria:if-let ((dead (connection-dead-reason name)))
-                                 ;; #66: the image ended it; kept until repl-disconnect
-                                 (format nil "~A: DEAD: ~A. Its tools are hidden; repl-disconnect removes it.~%" name dead)
-                                 (if (repl:repl-connected-p c) (render-connection name c)
-                                     (format nil "~A: closed~%" name)))))
-                     (state-connections *state*))))
+            (loop for (name . c) in connections
+                  do (format s "~:[ ~;*~]~A" (equal name default)
+                             (alexandria:if-let ((dead (connection-dead-reason name)))
+                               ;; #66: the image ended it; kept until repl-disconnect
+                               (format nil "~A: DEAD: ~A. Its tools are hidden; repl-disconnect removes it.~%" name dead)
+                               (if (repl:repl-connected-p c) (render-connection name c)
+                                   (format nil "~A: closed~%" name)))))))
       (alexandria:when-let ((hidden (hidden-tool-names)))
         (format s "Hidden until a connection can run them: ~{~A~^, ~}.~%" hidden)))))
 
@@ -295,9 +294,7 @@ attached image keeps running. → CONN"
          ;; CAPABILITY-HANDLER reports it (Swank itself would name its RPC)
          (channel (progn (repl:require-capability c :channels 'repl:repl-open-channel)
                     (apply #'repl:repl-open-channel c (context-keys args))))
-         (name (or (arg-string args "name") (fresh-channel-name))))
-    (bt2:with-lock-held ((state-lock *state*))
-      (setf (gethash name (state-channels *state*)) channel))
+         (name (add-channel (arg-string args "name") channel)))
     (format nil "Channel ~A open (package ~A)~%" name (repl:repl-channel-package channel))))
 
 (define-tool "repl-channel-close" (args :description "Close a channel opened with repl-channel-open." :kind :write :needs (:channels))
@@ -311,12 +308,12 @@ attached image keeps running. → CONN"
 
 (define-tool "repl-channel-list" (args :description "Open channels and their packages." :needs (:channels)) (input-schema)
   (with-text (s)
-    (if (zerop (hash-table-count (state-channels *state*)))
-        (format s "No channels~%")
-        (maphash (lambda (name ch)
-                   (format s "~A: package ~A~:[~; (closed)~]~%" name (repl:repl-channel-package ch)
-                           (repl:repl-channel-closed-p ch)))
-                 (state-channels *state*)))))
+    (let ((channels (channels-snapshot)))
+      (if (null channels)
+          (format s "No channels~%")
+          (loop for (name . ch) in channels
+                do (format s "~A: package ~A~:[~; (closed)~]~%" name (repl:repl-channel-package ch)
+                           (repl:repl-channel-closed-p ch)))))))
 
 (define-tool "repl-compile"
     (args :description "Compile a form (locator) or the whole file (then loaded); notes map to file positions."
@@ -366,7 +363,9 @@ attached image keeps running. → CONN"
         (c (conn args)))
     (require-lisp-connection c "repl-run-tests" "runs asdf:test-system")
     (progress 0 1 "Testing ~A" system)
-    (prog1 (render-eval (repl:repl-eval c (format nil "(asdf:test-system ~S)" system)
+    (prog1 (render-eval (repl:repl-eval c
+                                        ;; #94: strings in wire syntax (SBCL prints a base-string as #A(…))
+                                        (format nil "(asdf:test-system ~A)" (repl:wire-form-string system))
                                         :timeout (or (arg-int args "timeout") 600))
                         :quiet t)
       (progress 1 1 "Tested ~A" system))))
