@@ -170,6 +170,13 @@ symlinks resolved (RESOLVE-PROJECT-PATH)."
             (error 'bad-argument
                    :message (format nil "No such directory under the root: ~A" directory))))))
 
+(defun spawn-command (string directory)
+  "The argv list of the repl-spawn `command` STRING: process-protocol's
+PARSE-COMMAND-LINE with the platform's grammar and, on Windows, the
+CreateProcess search for an unquoted program path with spaces, relative to
+DIRECTORY (lisp-mcp#129)."
+  (process-protocol:parse-command-line string :directory directory))
+
 (defun spawn-session (args)
   "REPL:REPL-SPAWN the session the repl-spawn arguments ARGS ask for, in the
 root or its `directory` (SPAWN-DIRECTORY): a Lisp image (SPAWN-IMAGE-FOR-ROOT;
@@ -179,7 +186,7 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
   (let* ((name (arg-string args "backend" *default-backend*))
          (root (spawn-directory (arg-string args "directory")))
          (command (let ((c (arg-string args "command")))
-                    (and c (uiop:split-string c :separator " "))))
+                    (and c (spawn-command c root))))
          (program (arg-string args "program")))
     (ecase (fourth (backend-entry name))
       (:image (spawn-image-for-root (backend-named name) root command))

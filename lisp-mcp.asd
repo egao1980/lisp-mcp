@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.23.0"
+  :version "0.23.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -11,7 +11,7 @@
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.1")
                (:version "repl-backend-slynk" "0.3.1")
-               (:version "process-protocol" "0.6.0")
+               (:version "process-protocol" "0.12.0")
                (:version "process-backend-uiop" "0.3.7")
                (:version "mcp-protocol" "0.9.0")
                (:version "mcp-backend-stdio" "0.4.0")
@@ -68,7 +68,7 @@
   :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
-  :version "0.23.0"
+  :version "0.23.1"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
