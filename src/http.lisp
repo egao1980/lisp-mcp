@@ -20,14 +20,15 @@
 
 (defun requested-root (env state)
   "→ (values root ok): the directory ENV's Lisp-Mcp-Root header names, NIL when
-there is none; OK false when it is not an existing directory inside STATE's root."
+there is none; OK false when it is not an existing directory inside one of
+STATE's roots (#127)."
   (let ((value (request-header env "lisp-mcp-root")))
     (if (or (null value) (string= value ""))
         (values nil t)
         (let* ((path (ignore-errors (uiop:parse-native-namestring value :ensure-directory t)))
                (dir (and path (uiop:absolute-pathname-p path) (uiop:directory-exists-p path)))
                (true (and dir (ignore-errors (truename dir)))))
-          (if (and true (uiop:subpathp true (state-base-root state)))
+          (if (and true (some (lambda (bound) (uiop:subpathp true bound)) (state-roots state)))
               (values (uiop:ensure-directory-pathname true) t)
               (values nil nil))))))
 
@@ -66,7 +67,7 @@ then that endpoint's MCP app with its server and state bound."
              (let* ((*server* server) (*state* (server-state server)) (state *state*))
                (multiple-value-bind (root ok) (requested-root env state)
                  (if (not ok)
-                     '(403 (:content-type "text/plain") ("Lisp-Mcp-Root is not a directory inside the server's root"))
+                     '(403 (:content-type "text/plain") ("Lisp-Mcp-Root is not a directory inside the server's roots"))
                      (let ((*request-root* root))
                        (handler-case (sweep-session-spaces state orphan-timeout)
                          (error (e) (server-log "session sweep failed: ~A" e)))

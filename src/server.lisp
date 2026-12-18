@@ -177,9 +177,11 @@ notices, job ends), filtered by LEVEL."
 
 (defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
-selects (see PARSE-TOOL-GROUPS; default all). TOOL-LIST (0.14.0) says which
-of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*, :LIVE).
-Binds *STATE* and *SERVER*."
+selects (see PARSE-TOOL-GROUPS; default all). ROOT is a directory, or a list
+of directories (#127): the first is the default root, and a Lisp-Mcp-Root
+header (SERVE-HTTP) must name a directory inside one of them. TOOL-LIST (0.14.0)
+says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
+:LIVE). Binds *STATE* and *SERVER*."
   (setf *state* (make-state :root root :tool-groups tools :tool-list tool-list))
   (process-backend-uiop:use-uiop-process-backend)
   (let ((server (make-instance 'lisp-mcp-server :name name :version version :state *state*)))
