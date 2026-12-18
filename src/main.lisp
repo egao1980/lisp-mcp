@@ -40,7 +40,7 @@
   "#117: with FILE (--log), the server's notes, and any stray text on stderr or
 the trace stream, go to FILE (appended); nothing reaches a client console."
   (when (stringp file)
-    (let ((stream (open (uiop:ensure-pathname file :ensure-directories-exist t)
+    (let ((stream (open (uiop:ensure-pathname file :namestring :native :ensure-directories-exist t)
                         :direction :output :if-exists :append :if-does-not-exist :create
                         :external-format :utf-8)))
       (setf *server-log* stream
