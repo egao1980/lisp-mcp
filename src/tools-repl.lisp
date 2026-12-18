@@ -171,11 +171,11 @@ symlinks resolved (RESOLVE-PROJECT-PATH)."
                    :message (format nil "No such directory under the root: ~A" directory))))))
 
 (defun spawn-command (string directory)
-  "The argv list of the repl-spawn `command` STRING: process-protocol's
-PARSE-COMMAND-LINE with the platform's grammar and, on Windows, the
+  "The argv list of the repl-spawn `command` STRING: cl-stack-pathlib's
+RESOLVE-COMMAND-LINE, process-protocol's grammar for the platform plus the
 CreateProcess search for an unquoted program path with spaces, relative to
 DIRECTORY (lisp-mcp#129)."
-  (process-protocol:parse-command-line string :directory directory))
+  (fs:resolve-command-line string :directory directory))
 
 (defun spawn-session (args)
   "REPL:REPL-SPAWN the session the repl-spawn arguments ARGS ask for, in the

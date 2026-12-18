@@ -11,7 +11,7 @@
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.1")
                (:version "repl-backend-slynk" "0.3.1")
-               (:version "process-protocol" "0.12.0")
+               (:version "process-protocol" "0.6.0")
                (:version "process-backend-uiop" "0.3.7")
                (:version "mcp-protocol" "0.9.0")
                (:version "mcp-backend-stdio" "0.4.0")
@@ -19,7 +19,7 @@
                ;; with -32603 and fixes the barrier at EOF
                (:version "rpc-backend-stdio" "0.6.2")
                ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
-               (:version "cl-stack-pathlib" "0.10.3")
+               (:version "cl-stack-pathlib" "0.17.0")
                ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
                (:version "logic-protocol" "0.8.0")
                (:version "logic-backend-datalog" "0.8.0"))
