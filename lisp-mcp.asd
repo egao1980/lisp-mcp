@@ -77,6 +77,7 @@
 
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+               "babel"
                ;; #61: the client end, to drive a child server over stdio
                (:version "mcp-protocol" "0.4.1") (:version "mcp-backend-stdio" "0.4.0"))
   :pathname "tests"
@@ -99,7 +100,9 @@
                (:file "groups-test")
                (:file "check-test")
                (:file "index-test")
-               (:file "stability-test"))
+               (:file "stability-test")
+               ;; #117: nothing unasked reaches a client
+               (:file "quiet-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

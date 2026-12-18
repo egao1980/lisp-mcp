@@ -45,6 +45,7 @@
                   (id (job-id-in text)))
              (ok (search "Still running as job" text))
              (ok id)
+             (dispatch "resources/subscribe" "uri" (format nil "lisp-job://~A" id))
              ;; the same call again does not start a second copy
              (ok (equal id (job-id-in (call "repl-eval" "code" "(progn (sleep 4) :slept)"))))
              ;; other work proceeds while the job runs
@@ -54,10 +55,13 @@
                (ok (search "done" done))
                (ok (search ":SLEPT" done)))
              (ok (search ":SLEPT" (call "job-status" "id" id)))
-             (ok (find-if (lambda (n) (and (string= (car n) "notifications/message")
-                                           (search (format nil "Job ~A finished" id) (gethash "data" (cdr n)))))
+             (ok (not (find "notifications/message" sent :key #'car :test #'string=))
+                 "#117: no log message for a client that did not send logging/setLevel")
+             (ok (find-if (lambda (n) (and (string= (car n) "notifications/resources/updated")
+                                           (equal (format nil "lisp-job://~A" id) (gethash "uri" (cdr n)))))
                           sent)
-                 "finish log message"))
+                 "#117: a subscriber to lisp-job://jN is told when it ends")
+             (ok (search ":SLEPT" (resource-text (format nil "lisp-job://~A" id)))))
            ;; a fast call is not a job
            (call "repl-eval" "code" "(+ 2 2)")
            (ok (not (search "(+ 2 2)" (call "job-list"))))
