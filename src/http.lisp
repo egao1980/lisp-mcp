@@ -4,6 +4,71 @@
 ;;; Loaded with lisp-mcp/http. See the README section "One server for every
 ;;; session".
 
+(defun ascii-octets (string)
+  (map '(simple-array (unsigned-byte 8) (*)) (lambda (c) (logand #xff (char-code c))) string))
+
+(defun request-header (env name)
+  "Header NAME (lower case) of Clack request ENV, or NIL."
+  (let ((headers (getf env :headers)))
+    (and (hash-table-p headers) (values (gethash name headers)))))
+
+(defun token-ok-p (env expected)
+  "True when ENV's Authorization header is EXPECTED (octets), compared in constant time."
+  (let ((given (request-header env "authorization")))
+    (and (stringp given)
+         (secrets-protocol:constant-time-equal (ascii-octets given) expected))))
+
+(defun requested-root (env state)
+  "→ (values root ok): the directory ENV's Lisp-Mcp-Root header names, NIL when
+there is none; OK false when it is not an existing directory inside STATE's root."
+  (let ((value (request-header env "lisp-mcp-root")))
+    (if (or (null value) (string= value ""))
+        (values nil t)
+        (let* ((path (ignore-errors (uiop:parse-native-namestring value :ensure-directory t)))
+               (dir (and path (uiop:absolute-pathname-p path) (uiop:directory-exists-p path)))
+               (true (and dir (ignore-errors (truename dir)))))
+          (if (and true (uiop:subpathp true (state-base-root state)))
+              (values (uiop:ensure-directory-pathname true) t)
+              (values nil nil))))))
+
+(defun sweep-session-spaces (state orphan-timeout)
+  "#118: forget the spaces of ended sessions that hold no connection; with
+ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
+  (let ((now (get-universal-time)))
+    (dolist (space (all-spaces state))
+      (when (and (space-key space) (not (space-live-p space :state state)))
+        (let ((*space* space))
+          (when (and orphan-timeout (> (- now (space-last-seen space)) orphan-timeout))
+            (loop for (name . c) in (connections-snapshot :state state)
+                  do (server-log "stopping ~A of ended session ~A (not adopted in ~D s)"
+                                 name (space-label space) orphan-timeout)
+                     (ignore-errors (disconnect-connection c :kill t))
+                     (remove-connection name :state state)))
+          (when (zerop (bt2:with-lock-held ((state-lock state))
+                         (hash-table-count (space-connections space))))
+            (bt2:with-lock-held ((state-spaces-lock state))
+              (remhash (space-key space) (state-spaces state)))))))))
+
+(defun answer-http-request (env app state expected orphan-timeout)
+  "Health, then the token, then the root header, then the MCP app."
+  (cond ((and (eq (getf env :request-method) :get) (equal (getf env :path-info) "/health"))
+         (list 200 '(:content-type "text/plain") (list (format nil "lisp-mcp ~A~%" *version*))))
+        ((and expected (not (token-ok-p env expected)))
+         '(401 (:content-type "text/plain") ("Authorization: Bearer <token> required")))
+        (t (multiple-value-bind (root ok) (requested-root env state)
+             (if (not ok)
+                 '(403 (:content-type "text/plain") ("Lisp-Mcp-Root is not a directory inside the server's root"))
+                 (let ((*request-root* root))
+                   (handler-case (sweep-session-spaces state orphan-timeout)
+                     (error (e) (server-log "session sweep failed: ~A" e)))
+                   (let ((response (funcall app env))
+                         (session (request-header env "mcp-session-id")))
+                     ;; #118: a DELETE ends the client's session; its images are kept as an orphan's
+                     (when (and session (eq (getf env :request-method) :delete) (eql 204 (first response)))
+                       (alexandria:when-let ((space (find-space state session)))
+                         (setf (space-ended space) t)))
+                     response)))))))
+
 (defun serve-http (server &key (host "127.0.0.1") (port 7391) (path "/mcp") token
                             (session-timeout 3600) orphan-timeout)
   "Serve SERVER (MAKE-LISP-MCP-SERVER) over Streamable HTTP on HOST:PORT at
@@ -14,5 +79,22 @@ directory inside the server's root). Host / Origin are guarded (403).
 SESSION-TIMEOUT: seconds an idle MCP session lives. ORPHAN-TIMEOUT: seconds
 the images of an ended session wait to be adopted before they are stopped
 (NIL: kept). → the http-server-protocol server; HTTP-SERVER-PROTOCOL:STOP ends it."
-  (declare (ignore server host port path token session-timeout orphan-timeout))
-  (error "serve-http: not built yet (#118)"))
+  (check-type token (or null string))
+  (check-type orphan-timeout (or null (real 0)))
+  (unless http-server-protocol:*http-server-backend*
+    (http-server-backend-hunchentoot:use-hunchentoot-backend))
+  (setf (state-session-timeout (server-state server)) session-timeout)
+  (let* ((state (server-state server))
+         (app (mcp-backend-streamable-http:make-mcp-app server :path path :session-timeout session-timeout))
+         (expected (and token (ascii-octets (format nil "Bearer ~A" token))))
+         (io (mapcar #'symbol-value *io-syntax-specials*))
+         (limits (list *max-output-lines* *max-output-chars* *default-verbose*)))
+    (http-server-protocol:serve
+     (lambda (env)
+       ;; a server thread starts with the standard printer settings (#90)
+       (progv *io-syntax-specials* io
+         (destructuring-bind (lines chars verbose) limits
+           (let ((*state* state) (*server* server)
+                 (*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
+             (answer-http-request env app state expected orphan-timeout)))))
+     :host host :port port)))

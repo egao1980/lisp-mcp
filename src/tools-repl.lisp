@@ -211,23 +211,39 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                   '("backend" "string" "Default slynk" :enum ("swank" "slynk" "python" "powershell" "node" "page"))
                   '("token" "string" "The helper's token")
                   '("url" "string" "The inspector's ws:// URL")
-                  '("name" "string" nil))
-  (let* ((backend-name (arg-string args "backend" *default-backend*))
-         (port (arg-int args "port"))
-         (token (arg-string args "token"))
-         (url (arg-string args "url"))
-         (keys (append (and port (list :host (arg-string args "host" "127.0.0.1") :port port))
-                       (and token (list :token token))
-                       (and url (list :url url)))))
-    (unless (or port url)
-      (error 'bad-argument :message "Give port (swank, slynk, python, powershell) or url (node, page)"))
-    (let ((c (handler-case (apply #'repl:repl-connect (backend-named backend-name) keys)
-               ;; no session exists yet, so there is no capability list to show
-               (repl:repl-not-supported ()
-                 (error 'bad-argument
-                        :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name))))))
-      (multiple-value-bind (c name) (add-connection (arg-string args "name") c :prefix "attached")
-        (render-connection name c)))))
+                  '("name" "string" nil)
+                  '("adopt" "string" "Take over another session's NAME (or LABEL/NAME)"))
+  (if (arg-string args "adopt")
+      ;; #118: an image another (often ended) session started
+      (let* ((spec (arg-string args "adopt"))
+             (slash (position #\/ spec))
+             (adopt (if slash (subseq spec (1+ slash)) spec)))
+        (multiple-value-bind (c name label)
+            (adopt-connection adopt :from (and slash (subseq spec 0 slash)) :new-name (arg-string args "name"))
+          (format nil "Adopted ~A from session ~A~@[ as ~A~]~%~A"
+                  adopt label (and (string/= name adopt) name) (render-connection name c))))
+      (let* ((backend-name (arg-string args "backend" *default-backend*))
+             (port (arg-int args "port"))
+             (token (arg-string args "token"))
+             (url (arg-string args "url"))
+             (keys (append (and port (list :host (arg-string args "host" "127.0.0.1") :port port))
+                           (and token (list :token token))
+                           (and url (list :url url)))))
+        (unless (or port url)
+          (error 'bad-argument :message "Give port (swank, slynk, python, powershell), url (node, page) or adopt (another session's connection)"))
+        (let ((c (handler-case (apply #'repl:repl-connect (backend-named backend-name) keys)
+                   ;; no session exists yet, so there is no capability list to show
+                   (repl:repl-not-supported ()
+                     (error 'bad-argument
+                            :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name))))))
+          (multiple-value-bind (c name) (add-connection (arg-string args "name") c :prefix "attached")
+            (render-connection name c))))))
+
+(defun idle-text (seconds)
+  "SECONDS as 12 s, 5 min or 3 h."
+  (cond ((< seconds 120) (format nil "~D s" seconds))
+        ((< seconds 7200) (format nil "~D min" (round seconds 60)))
+        (t (format nil "~D h" (round seconds 3600)))))
 
 (define-tool "repl-list" (args :description "Live connections: language, version, context, capabilities; the default one is marked *. tool: why it is hidden.")
     (input-schema '("tool" "string" nil))
@@ -246,6 +262,11 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                                (format nil "~A: DEAD: ~A. Its tools are hidden; repl-disconnect removes it.~%" name dead)
                                (if (repl:repl-connected-p c) (render-connection name c)
                                    (format nil "~A: closed~%" name)))))))
+      ;; #118: other sessions' images: listed, not addressed by name
+      (alexandria:when-let ((others (other-session-images)))
+        (format s "Other sessions (repl-connect adopt=NAME takes one over):~%")
+        (loop for (name label live idle) in others
+              do (format s "  ~A  session ~A, ~:[ended~;live~], idle ~A~%" name label live (idle-text idle))))
       (alexandria:when-let ((hidden (hidden-tool-names)))
         (format s "Hidden until a connection can run them: ~{~A~^, ~}.~%" hidden)))))
 

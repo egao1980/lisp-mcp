@@ -36,6 +36,31 @@
   "#90: specials the tool handlers read, passed to the stdio transport's
 :bindings so its request threads see the serving thread's values.")
 
+(defun open-server-log (file)
+  "#117: with FILE (--log), the server's notes, and any stray text on stderr or
+the trace stream, go to FILE (appended); nothing reaches a client console."
+  (when (stringp file)
+    (let ((stream (open (uiop:ensure-pathname file :ensure-directories-exist t)
+                        :direction :output :if-exists :append :if-does-not-exist :create
+                        :external-format :utf-8)))
+      (setf *server-log* stream
+            *error-output* stream
+            *trace-output* stream)
+      stream)))
+
+(defun http-token (opts)
+  "#118: the bearer token HTTP mode requires: the first line of --token-file,
+else LISP_MCP_TOKEN; NIL with --no-token. Signals BAD-ARGUMENT when there is none."
+  (cond ((getf opts :no-token) nil)
+        ((stringp (getf opts :token-file))
+         (let ((line (with-open-file (in (getf opts :token-file)) (read-line in nil ""))))
+           (if (plusp (length (string-trim " " line)))
+               (string-trim '(#\Space #\Tab #\Return) line)
+               (error 'bad-argument :message (format nil "~A is empty" (getf opts :token-file))))))
+        ((plusp (length (or (uiop:getenv "LISP_MCP_TOKEN") ""))) (uiop:getenv "LISP_MCP_TOKEN"))
+        (t (error 'bad-argument
+                  :message "--transport http needs a token: --token-file FILE (0600), LISP_MCP_TOKEN, or --no-token"))))
+
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
 [--spawn slynk|swank|python|node|shell|powershell] [--attach HOST:PORT] [--backend slynk|swank]
@@ -46,8 +71,12 @@
 debug, inspect, jobs, or the presets code (source,edit,output), image
 (repl,debug,inspect,jobs,output) and all (the default).
 [--tool-list live|all-until-connected|all] (or LISP_MCP_TOOL_LIST): which
-tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*)."
+tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*).
+[--log FILE]: the server's notes and stray stderr go to FILE (#117).
+HTTP (#118, SERVE-HTTP): POST http://HOST:PORT/mcp (default 127.0.0.1:7391),
+--token-file FILE (or LISP_MCP_TOKEN; --no-token for none), --orphan-timeout SECONDS."
   (process-protocol:reset-inherited-exception-ports) ; #27, before anything traps
+  (open-server-log (getf (parse-cli args) :log))
   (let* ((opts (parse-cli args))
          (root (or (getf opts :root) (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))
          (tools (let ((spec (or (getf opts :tools) (uiop:getenv "LISP_MCP_TOOLS"))))
@@ -67,15 +96,19 @@ tools tools/list shows (*TOOL-LIST-MODES*; default all, *SERVER-TOOL-LIST*)."
         (add-connection "attached-1" c)))
     (if (string-equal (getf opts :transport "stdio") "http")
         (let ((host (getf opts :host "127.0.0.1"))
-              (port (parse-integer (getf opts :port "3000"))))
+              (port (parse-integer (getf opts :port "7391")))
+              (token (http-token opts)))
           (unless (find-package "MCP-BACKEND-STREAMABLE-HTTP")
-            (asdf:load-system "lisp-mcp/http"))
-          (uiop:symbol-call "MCP-BACKEND-STREAMABLE-HTTP" "USE-STREAMABLE-HTTP-MCP-BACKEND")
-          ;; the backend's serve returns once the listener runs: wait here, or the
+            (let ((*standard-output* (server-log-stream)) (*error-output* (server-log-stream)))
+              (asdf:load-system "lisp-mcp/http")))
+          ;; serve-http returns once the listener runs: wait here, or the
           ;; process (a saved executable, the .ros script) ends with MAIN
-          (setf *http-server* (mcp:mcp-serve server :host host :port port))
-          (format *error-output* "~&lisp-mcp: listening on http://~A:~D/~%" host port)
-          (finish-output *error-output*)
+          (setf *http-server* (funcall 'serve-http server
+                                       :host host :port port :token token
+                                       :orphan-timeout (let ((s (getf opts :orphan-timeout)))
+                                                         (and (stringp s) (parse-integer s)))))
+          (server-log "lisp-mcp ~A: listening on http://~A:~D/mcp (root ~A, token ~:[off~;on~])"
+                      *version* host port (namestring (state-base-root *state*)) token)
           (wait-for-http-server *http-server*))
         (progn
           (mcp-backend-stdio:use-stdio-mcp-backend)

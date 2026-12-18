@@ -168,11 +168,13 @@ state its request waits in (state :DEBUGGER)."
                     job)))
            (server *server*) (verbose *verbose*)
            (session mcp:*mcp-session*)
+           (space (current-space state))
+           (root *request-root*)
            (lines *max-output-lines*) (chars *max-output-chars*) (io (mapcar #'symbol-value *io-syntax-specials*)))
       (bt2:make-thread
        (lambda ()
          (progv *io-syntax-specials* io
-           (let ((*state* state) (*server* server) (mcp:*mcp-session* session) (*verbose* verbose)
+           (let ((*state* state) (*server* server) (mcp:*mcp-session* session) (*space* space) (*request-root* root) (*verbose* verbose)
                  (*max-output-lines* lines) (*max-output-chars* chars)
                  ;; progress belongs to the request, which may be over
                  (mcp:*progress-token* nil)

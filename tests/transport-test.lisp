@@ -46,7 +46,8 @@
 
 (defun http-headers (method name)
   (let ((h (make-hash-table :test #'equal)))
-    (setf (gethash "accept" h) "application/json, text/event-stream"
+    (setf (gethash "host" h) "127.0.0.1"
+          (gethash "accept" h) "application/json, text/event-stream"
           (gethash "mcp-protocol-version" h) "2025-11-25"
           (gethash "mcp-method" h) method)
     (when name (setf (gethash "mcp-name" h) name))
@@ -100,7 +101,7 @@
         (crlf (coerce '(#\Return #\Newline) 'string)))
     (unwind-protect
          (let ((stream (usocket:socket-stream socket)))
-           (format stream "POST / HTTP/1.1~AHost: 127.0.0.1:~D~AContent-Type: application/json~AAccept: application/json, text/event-stream~AContent-Length: ~D~AConnection: close~A~A~A"
+           (format stream "POST /mcp HTTP/1.1~AHost: 127.0.0.1:~D~AContent-Type: application/json~AAccept: application/json, text/event-stream~AContent-Length: ~D~AConnection: close~A~A~A"
                    crlf port crlf crlf crlf (length body) crlf crlf crlf body)
            (finish-output stream)
            (with-output-to-string (out)
@@ -116,7 +117,7 @@
            (returned nil)
            (thread (bt2:make-thread
                     (lambda ()
-                      (lisp-mcp:main :args (list "--transport" "http" "--port" (princ-to-string port)
+                      (lisp-mcp:main :args (list "--transport" "http" "--port" (princ-to-string port) "--no-token"
                                                  "--root" (namestring root)))
                       (setf returned t))
                     :name "lisp-mcp main over http")))

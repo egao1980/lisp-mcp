@@ -99,10 +99,10 @@ run can send thousands, too many for a log message each. :CLOSED (the image
 ended the connection, #66) marks it dead (CONNECTION-DIED) in any case."
   (let* ((server *server*) (state *state*)
          ;; #117, #118: the session that made the connection hears its events
-         (session mcp:*mcp-session*)
+         (space (current-space state))
          (notify (image-tools-p :state state)))
     (lambda (kind data)
-      (let ((*server* server) (*state* state) (mcp:*mcp-session* session))
+      (let ((*server* server) (*state* state) (*space* space) (mcp:*mcp-session* (space-key space)))
         (when (and (eq kind :closed) conn)
           (connection-died name conn data :state state))
         (case (if (or notify (eq kind :indentation)) kind :ignored)

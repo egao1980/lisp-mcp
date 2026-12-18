@@ -28,10 +28,11 @@ one), stopped after."
        (unwind-protect (with-async-http () ,@body)
          (http-server-protocol:stop ,handle)))))
 
-(defun http-client (port &key (token *test-token*) root)
+(defun http-client (port &key (token *test-token*) root notification-hook)
   "An initialized MCP client of the server on PORT: one MCP session."
   (let ((client (mcp:mcp-connect :url (format nil "http://127.0.0.1:~D/mcp" port)
                                  :era :legacy :name "lisp-mcp-test"
+                                 :notification-hook notification-hook
                                  :headers (append (and token `(("Authorization" . ,(format nil "Bearer ~A" token))))
                                                   (and root `(("Lisp-Mcp-Root" . ,(uiop:native-namestring root))))))))
     (mcp:mcp-initialize client)
@@ -94,6 +95,41 @@ one), stopped after."
             (ignore-errors (funcall new "repl-disconnect" "connection" "kept"))
             (ignore-errors (funcall old "repl-disconnect" "connection" "kept"))))))))
 
+(defun end-session (port client)
+  "DELETE CLIENT's MCP session, as a client does when it goes away."
+  (raw-http port "DELETE" "/mcp"
+            :headers `(("Host" . ,(format nil "127.0.0.1:~D" port))
+                       ("Authorization" . ,(format nil "Bearer ~A" *test-token*))
+                       ("Mcp-Session-Id" . ,(mcp-backend-streamable-http:transport-session-id
+                                             (mcp:mcp-client-transport client))))))
+
+(deftest ended-sessions-keep-their-images
+  (with-project (root)
+    (when (shell-or-skip)
+      ;; default: kept, listed as ended, adoptable
+      (with-http-server (port root)
+        (let* ((old-client (http-client port))
+               (old (client-caller old-client 60))
+               (new (client-caller (http-client port) 60)))
+          (funcall old "repl-spawn" "backend" "shell" "name" "left")
+          (ok (eql 204 (end-session port old-client)) "the old session ends")
+          (unwind-protect
+               (progn
+                 (ok (search "ended" (funcall new "repl-list")) "listed as ended")
+                 (ok (not (nth-value 1 (funcall new "repl-connect" "adopt" "left"))))
+                 (ok (search "pid" (funcall new "repl-list"))))
+            (ignore-errors (funcall new "repl-disconnect" "connection" "left")))))
+      ;; --orphan-timeout 0: stopped at the next request
+      (with-http-server (port root :orphan-timeout 0)
+        (let* ((old-client (http-client port))
+               (old (client-caller old-client 60))
+               (new (client-caller (http-client port) 60)))
+          (funcall old "repl-spawn" "backend" "shell" "name" "left")
+          (end-session port old-client)
+          (sleep 1.1)
+          (ok (not (search "left" (funcall new "repl-list"))) "an orphan past the timeout is stopped")
+          (ok (nth-value 1 (funcall new "repl-connect" "adopt" "left"))))))))
+
 (deftest a-blocked-eval-does-not-stall-another-session
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
@@ -132,6 +168,29 @@ one), stopped after."
            (let ((status-line (read-line stream nil "")))
              (parse-integer status-line :start (1+ (position #\Space status-line)) :junk-allowed t)))
       (usocket:socket-close socket))))
+
+(deftest nothing-unasked-reaches-an-http-client
+  ;; #117 over HTTP: a job that outlives its timeout, image output, a dying image
+  (with-project (root)
+    (with-http-server (port root)
+      (when (shell-or-skip)
+        (let* ((sent '())
+               (c (client-caller (http-client port :notification-hook
+                                              (lambda (client method params)
+                                                (declare (ignore client params))
+                                                (push method sent)))
+                                 60)))
+          (funcall c "repl-spawn" "backend" "shell" "name" "q")
+          (unwind-protect
+               (let ((job (job-id-in (funcall c "repl-eval" "connection" "q" "code" "sleep 2; echo done" "timeout" 1))))
+                 (ok job)
+                 (funcall c "repl-eval" "connection" "q" "code" "(sleep 1; echo later) &")
+                 (sleep 3)
+                 (ok (search "done" (funcall c "job-wait" "id" job "timeout" 30)))
+                 (funcall c "repl-list")
+                 (ok (null (remove "notifications/tools/list_changed" sent :test #'string=))
+                     (format nil "no unasked notifications; got ~{~A~^, ~}" sent)))
+            (ignore-errors (funcall c "repl-disconnect" "connection" "q"))))))))
 
 (deftest the-guard-refuses-strangers
   (with-project (root)
