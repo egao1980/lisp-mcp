@@ -58,9 +58,12 @@
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
                "http-server-backend-hunchentoot"
                (:version "http-server-protocol" "0.9.0")
-               ;; #118: session ids and the token compare; the backend binds secrets-protocol's
-               ;; CSPRNG (without one the transport has no sessions)
-               (:version "secrets-protocol" "0.2.0") "crypto-backend-ironclad")
+               ;; #118: the token compare (constant-time-equal needs no backend)
+               (:version "secrets-protocol" "0.2.0")
+               ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
+               ;; RAND_bytes through cl-stack-ssl (Hunchentoot loads it anyway).
+               ;; No ironclad: too slow to load for a tool binary (tested).
+               (:version "crypto-protocol" "0.11.0") "cl-stack-ssl")
   :pathname "src"
   :components ((:file "http")))
 

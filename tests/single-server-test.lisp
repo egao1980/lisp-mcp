@@ -44,6 +44,42 @@ one), stopped after."
       (progn (skip "repl-backend-shell or bash is not installed") nil)
       t))
 
+(defun load-closure (name)
+  "Names of every system NAME depends on, NAME included (asdf:system-depends-on)."
+  (let ((seen (make-hash-table :test #'equal)))
+    (labels ((dep-name (dep)
+               (cond ((stringp dep) dep)
+                     ((symbolp dep) (string-downcase dep))
+                     ((and (consp dep) (eq (first dep) :version)) (dep-name (second dep)))
+                     ((and (consp dep) (eq (first dep) :feature)) (dep-name (third dep)))
+                     ((and (consp dep) (eq (first dep) :require)) nil)))
+             (walk (system-name)
+               (let ((key (string-downcase system-name)))
+                 (unless (gethash key seen)
+                   (setf (gethash key seen) t)
+                   (let ((system (asdf:find-system key nil)))
+                     (when system
+                       (dolist (dep (asdf:system-depends-on system))
+                         (let ((dep-name (dep-name dep)))
+                           (when dep-name (walk dep-name))))))))))
+      (walk name))
+    (alexandria:hash-table-keys seen)))
+
+(deftest no-ironclad-in-the-tool
+  ;; owner rule: ironclad is too slow to load for a tool binary
+  (dolist (system '("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check"))
+    (let ((closure (load-closure system)))
+      (ok (< 3 (length closure)) (format nil "~A has a load closure" system))
+      (ok (notany (lambda (name) (search "ironclad" name)) closure)
+          (format nil "no ironclad in the load closure of ~A" system)))))
+
+(deftest session-ids-need-no-secrets-backend
+  (let ((secrets-protocol:*secrets-backend* nil))
+    (let ((a (lisp-mcp::new-session-id)) (b (lisp-mcp::new-session-id)))
+      (ok (= 48 (length a)))
+      (ok (every (lambda (c) (digit-char-p c 16)) a))
+      (ok (string/= a b)))))
+
 (deftest sessions-own-their-images
   (with-project (root)
     (with-http-server (port root)

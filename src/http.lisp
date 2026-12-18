@@ -78,6 +78,12 @@ then that endpoint's MCP app with its server and state bound."
                              (setf (space-ended space) t)))
                          response))))))))))
 
+(defun new-session-id ()
+  "A session id: 24 CSPRNG octets (crypto-protocol:generate-key, OpenSSL's
+RAND_bytes through cl-stack-ssl) as 48 hex digits. The transport's default
+needs a secrets-protocol backend, and the only one is ironclad's."
+  (format nil "~(~{~2,'0x~}~)" (coerce (crypto-protocol:generate-key :nbytes 24) 'list)))
+
 (defun serve-http (servers &key (host "127.0.0.1") (port 7391) (path "/mcp") token
                              (session-timeout 3600) orphan-timeout)
   "Serve over Streamable HTTP on HOST:PORT. SERVERS: one server
@@ -98,7 +104,8 @@ the images of an ended session wait to be adopted before they are stopped
                           do (setf (state-session-timeout (server-state server)) session-timeout)
                           collect (list path server
                                         (mcp-backend-streamable-http:make-mcp-app
-                                         server :path path :session-timeout session-timeout))))
+                                         server :path path :session-timeout session-timeout
+                                         :session-id-function #'new-session-id))))
          (expected (and token (ascii-octets (format nil "Bearer ~A" token))))
          (io (mapcar #'symbol-value *io-syntax-specials*))
          (limits (list *max-output-lines* *max-output-chars* *default-verbose*)))
