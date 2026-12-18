@@ -52,11 +52,17 @@
   :in-order-to ((test-op (test-op "lisp-mcp/tests"))))
 
 (defsystem "lisp-mcp/http"
-  :description "Streamable HTTP transport for lisp-mcp"
+  :description "Streamable HTTP transport for lisp-mcp: one long-lived server for every client session (#118)"
   ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
   ;; which it loads at run time: depend on it, so it is installed with the transport
-  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")
-               "http-server-backend-hunchentoot"))
+  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
+               "http-server-backend-hunchentoot"
+               (:version "http-server-protocol" "0.9.0")
+               ;; #118: session ids and the token compare; the backend binds secrets-protocol's
+               ;; CSPRNG (without one the transport has no sessions)
+               (:version "secrets-protocol" "0.2.0") "crypto-backend-ironclad")
+  :pathname "src"
+  :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
   :version "0.21.0"
@@ -78,6 +84,12 @@
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
                "babel"
+               ;; #118: the client side of the HTTP tests (the stack's own HTTP client)
+               "http-protocol"
+               "http-backend-async"
+               "event-protocol"
+               "event-backend-libuv"
+               "http-server-protocol"
                ;; #61: the client end, to drive a child server over stdio
                (:version "mcp-protocol" "0.4.1") (:version "mcp-backend-stdio" "0.4.0"))
   :pathname "tests"
@@ -102,7 +114,9 @@
                (:file "index-test")
                (:file "stability-test")
                ;; #117: nothing unasked reaches a client
-               (:file "quiet-test"))
+               (:file "quiet-test")
+               ;; #118: the single HTTP server
+               (:file "single-server-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

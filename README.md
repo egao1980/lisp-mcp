@@ -53,6 +53,27 @@ ASDF registry. `+Q` keeps Quicklisp out: Roswell's `-Q` turns it on.
 { "mcpServers": { "lisp-mcp": { "command": "lisp-mcp", "args": ["--root", "."] } } }
 ```
 
+## One server for every session (0.22.0, [#118](https://github.com/egao1980/lisp-mcp/issues/118))
+
+One long-lived process over `--transport http` on loopback serves both tool sets to every client session. Clients connect by URL; images live in the server, so a dropped client or a reconnect keeps them.
+
+```sh
+lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/state/lisp-mcp/token \
+         --log ~/.local/state/lisp-mcp/server.log [--orphan-timeout SECONDS] [--no-token]
+# endpoint: POST http://127.0.0.1:7391/mcp   health: GET /health → "lisp-mcp 0.22.0"
+```
+
+- **One endpoint, all tools.** Each HTTP request runs on a server thread of its own: an eval that blocks holds only its request; a `source-read` from another session answers meanwhile.
+- **Sessions own images.** The owner is the MCP session (`Mcp-Session-Id`). Each session has its own connections, default connection, channels and tool visibility, so two sessions can each spawn `img` and never see or disturb the other's. Clients that send no session id share one default space (as stdio does).
+- **Other sessions' images.** `repl-list` shows them after the session's own: name, session label (`s3`; never the session id, which is that session's credential), `live` or `ended`, idle time. They are not addressed by name. `repl-connect {"adopt": "NAME"}` takes one over (`name` renames it; `from` picks the session label when two have that name); then it is the caller's, to use or `repl-disconnect`.
+- **When a session ends** (DELETE, or idle past the transport's session timeout, 3600 s) its images are kept and listed as `ended`: a reconnecting client adopts them. `--orphan-timeout SECONDS` stops the images of an ended session nobody adopted within that time. Default: keep.
+- **Root per session.** `--root` bounds the server. A request may narrow it with the header `Lisp-Mcp-Root: <absolute dir>` (an existing directory inside `--root`, else 403). Relative paths, containment checks, edits and spawn directories then use that root.
+- **Guard.** Binds 127.0.0.1 by default. Host and Origin must name the loopback server (`middleware-cors:wrap-origin-guard`, through `mcp-backend-streamable-http:make-mcp-app`), else 403. Bodies over 8 MiB are refused (`http-server-protocol:*max-request-body-bytes*`).
+- **Token.** HTTP mode needs `Authorization: Bearer <token>`; the token is read from `--token-file` (keep it 0600) or `LISP_MCP_TOKEN`. The server evaluates code, and a loopback port is open to every local process. Missing or wrong → 401 (compared in constant time). `--no-token` turns it off for a throwaway run. `GET /health` needs no token and tells only the version.
+- **Quiet (#117).** A client that did not send `logging/setLevel` gets responses, `tools/list_changed` and the `resources/updated` it subscribed to; nothing else. A job's end: `job-wait`, `job-status`, or subscribe to `lisp-job://jN`. The server's own notes go to `--log FILE`, never to stdout or stderr.
+- **Launcher.** The workspace launcher (`lisp-mcp.sh server start|status|stop|restart|headers|url`) starts one server per user under a lock, keeps its pid, port, version and token in `${XDG_STATE_HOME:-~/.local/state}/lisp-mcp/`, and prints the headers a client sends (Claude Code `headersHelper`).
+- Over HTTP a notification outside a request (`resources/updated`, `list_changed`) is not delivered: the transport has no GET stream.
+
 ## Tool groups
 
 `--tools GROUPS` (or `LISP_MCP_TOOLS`) picks what a server offers: a comma list of `source`, `edit`, `output`, `repl`, `debug`, `inspect`, `jobs`, or the presets `code` (= `source,edit,output`), `image` (= `repl,debug,inspect,jobs,output`) and `all` (the default). The server instructions cover only the groups that are on. The image resources (`repl://…`) and the image log messages come with the image groups, `lisp-source://` with `source`, `lisp-output://` with `output`. Without an image group, the image arguments of the source and edit tools (`live`, `compile`, `connection`) are left out of their schemas.
