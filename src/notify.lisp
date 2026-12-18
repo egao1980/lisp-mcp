@@ -5,16 +5,50 @@
 
 (defvar *server* nil "The MCP-SERVER being served.")
 
+(defvar *server-log* nil
+  "#117: the stream the server writes its own notes to (--log FILE), or NIL for
+none. Never the client: stdout is the stdio channel and a client prints a
+stdio server's stderr in its console.")
+
+(defvar *server-log-lock* (bt2:make-lock :name "lisp-mcp server log"))
+
+(defun server-log (control &rest args)
+  "Write a time-stamped line to *SERVER-LOG*, when there is one."
+  (alexandria:when-let ((stream *server-log*))
+    (bt2:with-lock-held (*server-log-lock*)
+      (ignore-errors
+        (multiple-value-bind (s m h d mo y) (decode-universal-time (get-universal-time))
+          (format stream "~&~4,'0D-~2,'0D-~2,'0DT~2,'0D:~2,'0D:~2,'0D ~?~%" y mo d h m s control args))
+        (finish-output stream)))))
+
+(defun server-log-stream ()
+  "Where load output and other stray text go: *SERVER-LOG*, or a sink."
+  (or *server-log* (make-broadcast-stream)))
+
+(defun note-logs-wanted (&key (state *state*) (session mcp:*mcp-session*))
+  "#117: the client of SESSION sent logging/setLevel."
+  (when state
+    (bt2:with-lock-held ((state-lock state))
+      (setf (gethash session (state-log-sessions state)) t))))
+
+(defun logs-wanted-p (&key (state *state*) (session mcp:*mcp-session*) (server *server*))
+  "True when the client of SESSION asked for log messages (logging/setLevel), or
+the server has a default level (MCP:MCP-SERVER-LOG-LEVEL)."
+  (or (and server (mcp:mcp-server-log-level server) t)
+      (and state
+           (bt2:with-lock-held ((state-lock state))
+             (values (gethash session (state-log-sessions state)))))))
+
 (defun notify-log (level logger control &rest args)
-  "Send an MCP log message (filtered by the client's logging level)."
-  (when *server*
+  "Send an MCP log message, only to a client session that asked for log messages
+with logging/setLevel (#105, #117: a client that did not ask prints them in its
+console), then filtered by its level."
+  (when (and *server* (logs-wanted-p))
     (mcp:mcp-log *server* level (apply #'format nil control args) :logger logger)))
 
 (defun notify-image-log (level logger control &rest args)
-  "An image event (output, debugger) as a log message: only once the client
-set a level with logging/setLevel (#105), then filtered by it."
-  (when (and *server* (mcp:mcp-server-log-level *server*))
-    (apply #'notify-log level logger control args)))
+  "An image event (output, debugger) as a log message: as NOTIFY-LOG (#105)."
+  (apply #'notify-log level logger control args))
 
 (defun progress (done total control &rest args)
   "Report progress of the tool call being handled (sent only when the client
@@ -64,9 +98,11 @@ Trace entries are kept for the connection's next result (TAKE-TRACE): a traced
 run can send thousands, too many for a log message each. :CLOSED (the image
 ended the connection, #66) marks it dead (CONNECTION-DIED) in any case."
   (let* ((server *server*) (state *state*)
+         ;; #117, #118: the session that made the connection hears its events
+         (session mcp:*mcp-session*)
          (notify (image-tools-p :state state)))
     (lambda (kind data)
-      (let ((*server* server) (*state* state))
+      (let ((*server* server) (*state* state) (mcp:*mcp-session* session))
         (when (and (eq kind :closed) conn)
           (connection-died name conn data :state state))
         (case (if (or notify (eq kind :indentation)) kind :ignored)

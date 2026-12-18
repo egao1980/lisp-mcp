@@ -13,7 +13,7 @@ DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals,
     (:inspect "
 INSPECT: inspect (code, result id) → iN; inspect-part {inspector: iN}.")
     (:jobs "
-JOBS: a call past its timeout (seconds) keeps running as job jN: do not start it again; wait for the log message, job-status or job-wait; job-cancel interrupts it.")
+JOBS: a call past its timeout (seconds) keeps running as job jN: do not start it again; job-wait for it; job-cancel interrupts it.")
     (:output "
 LONG OUTPUT: a cut-short result names a stored id oN: read it with output-read (offset, grep), do not re-run."))
   "Server instruction text by group; :source-image and :edit-image are added
@@ -36,6 +36,7 @@ when an image group is on too.")
                        (and image (member :edit groups) '(:edit-image))))
          (resources (append (and (member :source groups) '("lisp-source:///{path}"))
                             (and image '("repl://{connection}/output and /debugger (subscribable)" "repl://connections"))
+                            (and (member :jobs groups) '("lisp-job://{id}"))
                             (and (member :output groups) '("lisp-output://{id}")))))
     (string-trim '(#\Newline)
                  (with-output-to-string (s)
@@ -66,6 +67,8 @@ when an image group is on too.")
     (register-source-resources server))
   (when (image-tools-p)
     (register-image-resources server))
+  (when (group-on-p :jobs)
+    (register-job-resources server))
   (when (group-on-p :output)
     (register-output-resources server)))
 
@@ -84,6 +87,18 @@ when an image group is on too.")
                                 (multiple-value-bind (parsed name)
                                     (read-project-file (cdr (assoc "path" vars :test #'string=)))
                                   (render-outline parsed name))))))))
+
+(defun register-job-resources (server)
+  "#117: lisp-job://{id}, a job's status; a subscriber is told when the job ends."
+  (mcp:register-resource-template
+   server
+   (mcp:make-mcp-resource-template
+    "lisp-job://{id}" :name "lisp-job" :mime-type "text/plain"
+    :description "A background job's state, and its result once it is done. Subscribe to be told when it ends."
+    :handler (lambda (uri vars)
+               (declare (ignore uri))
+               (resource-text (lambda ()
+                                (render-job (find-job (cdr (assoc "id" vars :test #'string=))))))))))
 
 (defun register-image-resources (server)
   (flet ((connection-names (name value)
@@ -153,6 +168,12 @@ registered tool can still be called."))
   (let ((visible (visible-tool-names :state (server-state server))))
     (remove-if-not (lambda (tool) (member (mcp:mcp-tool-name tool) visible :test #'string=))
                    (call-next-method))))
+
+(defmethod mcp:set-log-level :after ((server lisp-mcp-server) level &key)
+  "#117: from now on the session gets log messages (image output, debugger
+notices, job ends), filtered by LEVEL."
+  (declare (ignore level))
+  (note-logs-wanted :state (server-state server)))
 
 (defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS

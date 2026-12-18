@@ -52,7 +52,11 @@ it is older than FLOOR (a version string)."
                   (error 'backend-missing :runtime backend :system system))
                 (handler-case
                     ;; stdout may be the JSON-RPC channel
-                    (let ((*standard-output* *error-output*))
+                    (let ((*standard-output* (server-log-stream))
+                          (*error-output* (server-log-stream)))
+                      ;; #117: stdout may be the JSON-RPC channel and a client prints a stdio
+                      ;; server's stderr: load output goes to the server log
+                      (server-log "loading ~A for backend ~A" system backend)
                       (asdf:load-system system :verbose nil))
                   (asdf:missing-component (e)
                     (error 'backend-missing :runtime backend :system system

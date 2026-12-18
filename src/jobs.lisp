@@ -116,6 +116,10 @@ restart unwinds to here, and the condition goes to whoever waits for the job
       (setf (job-condition job) condition)
       (values nil condition))))
 
+(defun job-uri (id)
+  "#117: the resource of job ID; subscribers are told when it ends."
+  (format nil "lisp-job://~A" id))
+
 (defun finish-job (job text condition &optional debugger)
   "End JOB with result TEXT, or CONDITION. DEBUGGER: its result is a debugger
 state its request waits in (state :DEBUGGER)."
@@ -127,16 +131,21 @@ state its request waits in (state :DEBUGGER)."
       (forget-finished-jobs state))
     (unwind-protect
          (when (job-detached job)
+           ;; #117: a log message only for a client that asked for them; any
+           ;; client learns it from job-wait / job-status, or a subscription to
+           ;; the job's resource
            (notify-log (if (or condition debugger) "warning" "notice") "lisp-mcp/jobs"
                        "Job ~A ~A after ~D s: ~A~%~A~:[~;~%~A~]"
                        (job-id job) (job-end-phrase (job-state job)) (job-seconds job) (job-summary job)
                        (job-result-head (job-result job) 3) debugger +job-debugger-advice+)
+           (when *server*
+             (ignore-errors (mcp:notify-resources-updated *server* (job-uri (job-id job)))))
            ;; H4b: the job's worker thread is a thread boundary, so a hook error
-           ;; is reported as a warning instead of reaching the thread's debugger
+           ;; is logged instead of reaching the thread's debugger
            (alexandria:when-let ((hook (state-job-hook state)))
              (handler-case (funcall hook job)
-               (error (e) (warn "lisp-mcp job hook failed on ~A: ~A" (job-id job) e)))))
-      ;; #30: a waiter (job-wait) wakes only once the log message is sent
+               (error (e) (server-log "lisp-mcp job hook failed on ~A: ~A" (job-id job) e)))))
+      ;; #30: a waiter (job-wait) wakes only once the job is reported
       (bt2:with-lock-held ((state-lock state))
         (setf (job-reported job) t)
         (bt2:condition-broadcast (state-job-cv state))))))
@@ -158,11 +167,12 @@ state its request waits in (state :DEBUGGER)."
                     (push job (state-jobs state))
                     job)))
            (server *server*) (verbose *verbose*)
+           (session mcp:*mcp-session*)
            (lines *max-output-lines*) (chars *max-output-chars*) (io (mapcar #'symbol-value *io-syntax-specials*)))
       (bt2:make-thread
        (lambda ()
          (progv *io-syntax-specials* io
-           (let ((*state* state) (*server* server) (*verbose* verbose)
+           (let ((*state* state) (*server* server) (mcp:*mcp-session* session) (*verbose* verbose)
                  (*max-output-lines* lines) (*max-output-chars* chars)
                  ;; progress belongs to the request, which may be over
                  (mcp:*progress-token* nil)
