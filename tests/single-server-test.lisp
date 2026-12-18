@@ -28,9 +28,9 @@ one), stopped after."
        (unwind-protect (with-async-http () ,@body)
          (http-server-protocol:stop ,handle)))))
 
-(defun http-client (port &key (token *test-token*) root notification-hook)
-  "An initialized MCP client of the server on PORT: one MCP session."
-  (let ((client (mcp:mcp-connect :url (format nil "http://127.0.0.1:~D/mcp" port)
+(defun http-client (port &key (token *test-token*) root notification-hook (path "/mcp"))
+  "An initialized MCP client of the server on PORT at PATH: one MCP session."
+  (let ((client (mcp:mcp-connect :url (format nil "http://127.0.0.1:~D~A" port path)
                                  :era :legacy :name "lisp-mcp-test"
                                  :notification-hook notification-hook
                                  :headers (append (and token `(("Authorization" . ,(format nil "Bearer ~A" token))))
@@ -191,6 +191,30 @@ one), stopped after."
                  (ok (null (remove "notifications/tools/list_changed" sent :test #'string=))
                      (format nil "no unasked notifications; got ~{~A~^, ~}" sent)))
             (ignore-errors (funcall c "repl-disconnect" "connection" "q"))))))))
+
+(deftest main-serves-code-and-image-endpoints
+  ;; MAIN over HTTP: /mcp has every tool; /code and /image the two presets, so a
+  ;; client keeps its two server names on one process
+  (with-project (root)
+    (let* ((port (free-port))
+           (thread (bt2:make-thread
+                    (lambda ()
+                      (lisp-mcp:main :args (list "--transport" "http" "--port" (princ-to-string port)
+                                                 "--token-file" (namestring (write-project-file root "token" *test-token*))
+                                                 "--root" (namestring root))))
+                    :name "lisp-mcp main, endpoints")))
+      (unwind-protect
+           (with-async-http ()
+             (loop repeat 200 until lisp-mcp::*http-server* do (sleep 0.05))
+             (flet ((names (path)
+                      (mapcar #'mcp:mcp-tool-name (mcp:list-tools (http-client port :path path)))))
+               (let ((all (names "/mcp")) (code (names "/code")) (image (names "/image")))
+                 (ok (and (member "source-read" all :test #'string=) (member "repl-eval" all :test #'string=)))
+                 (ok (and (member "source-read" code :test #'string=) (not (member "repl-eval" code :test #'string=))))
+                 (ok (and (member "repl-eval" image :test #'string=) (not (member "source-read" image :test #'string=)))))))
+        (alexandria:when-let ((server lisp-mcp::*http-server*))
+          (http-server-protocol:stop server))
+        (bt2:join-thread thread)))))
 
 (deftest the-guard-refuses-strangers
   (with-project (root)

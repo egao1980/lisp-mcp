@@ -61,6 +61,19 @@ else LISP_MCP_TOKEN; NIL with --no-token. Signals BAD-ARGUMENT when there is non
         (t (error 'bad-argument
                   :message "--transport http needs a token: --token-file FILE (0600), LISP_MCP_TOKEN, or --no-token"))))
 
+(defun http-endpoints (server root tools opts)
+  "#118: the endpoints of HTTP mode, ((path . server) …): SERVER (all groups, or
+--tools) at /mcp; without --tools also /code and /image, servers of the code
+and image presets, as the two stdio servers were (a client mounts them under
+the old names). Each endpoint has its own sessions and images."
+  (cons (cons "/mcp" server)
+        (unless tools
+          (let ((tool-list (or (getf opts :tool-list) (uiop:getenv "LISP_MCP_TOOL_LIST") *server-tool-list*)))
+            (prog1 (list (cons "/code" (make-lisp-mcp-server :root root :tools "code" :tool-list tool-list))
+                         (cons "/image" (make-lisp-mcp-server :root root :tools "image" :tool-list tool-list)))
+              ;; MAKE-LISP-MCP-SERVER set the globals to the last one made
+              (setf *state* (server-state server) *server* server))))))
+
 (defun main (&key (args (uiop:command-line-arguments)))
   "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
 [--spawn slynk|swank|python|node|shell|powershell] [--attach HOST:PORT] [--backend slynk|swank]
@@ -97,18 +110,20 @@ HTTP (#118, SERVE-HTTP): POST http://HOST:PORT/mcp (default 127.0.0.1:7391),
     (if (string-equal (getf opts :transport "stdio") "http")
         (let ((host (getf opts :host "127.0.0.1"))
               (port (parse-integer (getf opts :port "7391")))
-              (token (http-token opts)))
+              (token (http-token opts))
+              (endpoints (http-endpoints server root tools opts)))
           (unless (find-package "MCP-BACKEND-STREAMABLE-HTTP")
             (let ((*standard-output* (server-log-stream)) (*error-output* (server-log-stream)))
               (asdf:load-system "lisp-mcp/http")))
           ;; serve-http returns once the listener runs: wait here, or the
           ;; process (a saved executable, the .ros script) ends with MAIN
-          (setf *http-server* (funcall 'serve-http server
+          (setf *http-server* (funcall 'serve-http endpoints
                                        :host host :port port :token token
                                        :orphan-timeout (let ((s (getf opts :orphan-timeout)))
                                                          (and (stringp s) (parse-integer s)))))
-          (server-log "lisp-mcp ~A: listening on http://~A:~D/mcp (root ~A, token ~:[off~;on~])"
-                      *version* host port (namestring (state-base-root *state*)) token)
+          (server-log "lisp-mcp ~A: listening on http://~A:~D/ (endpoints ~{~A~^ ~}; root ~A; token ~:[off~;on~])"
+                      *version* host port (mapcar #'first endpoints)
+                      (namestring (state-base-root (server-state server))) token)
           (wait-for-http-server *http-server*))
         (progn
           (mcp-backend-stdio:use-stdio-mcp-backend)

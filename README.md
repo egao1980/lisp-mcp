@@ -60,10 +60,10 @@ One long-lived process over `--transport http` on loopback serves both tool sets
 ```sh
 lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/state/lisp-mcp/token \
          --log ~/.local/state/lisp-mcp/server.log [--orphan-timeout SECONDS] [--no-token]
-# endpoint: POST http://127.0.0.1:7391/mcp   health: GET /health → "lisp-mcp 0.22.0"
+# endpoints: POST http://127.0.0.1:7391/mcp (all), /code, /image   health: GET /health → "lisp-mcp 0.22.0"
 ```
 
-- **One endpoint, all tools.** Each HTTP request runs on a server thread of its own: an eval that blocks holds only its request; a `source-read` from another session answers meanwhile.
+- **Endpoints.** `/mcp` has every tool (or the `--tools` groups). Without `--tools` the process also serves `/code` and `/image`, servers of the `code` and `image` presets: a client that used two stdio servers mounts the two URLs under the same names, so its tool names do not change. Each endpoint has its own sessions and images. Each HTTP request runs on a server thread of its own: an eval that blocks holds only its request; a `source-read` from another session answers meanwhile.
 - **Sessions own images.** The owner is the MCP session (`Mcp-Session-Id`). Each session has its own connections, default connection, channels and tool visibility, so two sessions can each spawn `img` and never see or disturb the other's. Clients that send no session id share one default space (as stdio does).
 - **Other sessions' images.** `repl-list` shows them after the session's own: name, session label (`s3`; never the session id, which is that session's credential), `live` or `ended`, idle time. They are not addressed by name. `repl-connect {"adopt": "NAME"}` takes one over (`name` renames it; `LABEL/NAME`, e.g. `s3/img`, picks the session when two have that name); then it is the caller's, to use or `repl-disconnect`.
 - **When a session ends** (DELETE, or idle past the transport's session timeout, 3600 s) its images are kept and listed as `ended`: a reconnecting client adopts them. `--orphan-timeout SECONDS` stops the images of an ended session nobody adopted within that time. Default: keep.
