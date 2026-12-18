@@ -315,3 +315,58 @@ one), stopped after."
                                                            ("Authorization" . ,(format nil "Bearer ~A" *test-token*))
                                                            ("Lisp-Mcp-Root" . "/"))))
           "a session root outside the server root is refused"))))
+
+(defun root-status (port dir)
+  "HTTP status of an initialize whose Lisp-Mcp-Root is DIR."
+  (raw-http port "POST" "/mcp" :body (legacy-initialize 1)
+                               :headers `(("Host" . ,(format nil "127.0.0.1:~D" port))
+                                          ("Authorization" . ,(format nil "Bearer ~A" *test-token*))
+                                          ("Lisp-Mcp-Root" . ,(uiop:native-namestring dir)))))
+
+(deftest several-roots-bound-the-server
+  ;; #127: --root given more than once. The first is the default root; a
+  ;; Lisp-Mcp-Root inside any of them is accepted (Windows: a project on
+  ;; another drive than $HOME); one outside all of them is refused.
+  (with-project (root)
+    (write-project-file root "a/in-a.lisp" "(defun in-a () 1)")
+    (write-project-file root "b/ws/in-b.lisp" "(defun in-b () 2)")
+    (write-project-file root "c/in-c.lisp" "(defun in-c () 3)")
+    (let* ((port (free-port))
+           (thread (bt2:make-thread
+                    (lambda ()
+                      (lisp-mcp:main :args (list "--transport" "http" "--port" (princ-to-string port)
+                                                 "--token-file" (namestring (write-project-file root "token" *test-token*))
+                                                 "--root" (namestring (merge-pathnames "a/" root))
+                                                 "--root" (namestring (merge-pathnames "b/" root)))))
+                    :name "lisp-mcp main, several roots")))
+      (unwind-protect
+           (with-async-http ()
+             (loop repeat 200 until lisp-mcp::*http-server* do (sleep 0.05))
+             (let ((plain (client-caller (http-client port) 60))
+                   (in-b (client-caller (http-client port :root (merge-pathnames "b/ws/" root)) 60)))
+               (ok (search "defun in-a" (funcall plain "source-read" "path" "in-a.lisp" "locator" "defun in-a"))
+                   "no Lisp-Mcp-Root: the first root")
+               (ok (search "defun in-b" (funcall in-b "source-read" "path" "in-b.lisp" "locator" "defun in-b"))
+                   "a session root inside the second root"))
+             (ok (eql 200 (root-status port (merge-pathnames "b/" root))) "the second root itself")
+             (ok (eql 403 (root-status port (merge-pathnames "c/" root))) "a directory inside neither root")
+             (ok (eql 403 (root-status port root)) "the roots' common parent"))
+        (alexandria:when-let ((server lisp-mcp::*http-server*))
+          (http-server-protocol:stop server))
+        (bt2:join-thread thread)))))
+
+(deftest make-lisp-mcp-server-takes-a-list-of-roots
+  ;; #127: the Lisp API behind --root: :root is a directory or a list of them
+  (with-project (root)
+    (write-project-file root "a/in-a.lisp" "(defun in-a () 1)")
+    (write-project-file root "b/in-b.lisp" "(defun in-b () 2)")
+    (write-project-file root "c/in-c.lisp" "(defun in-c () 3)")
+    (let* ((server (lisp-mcp:make-lisp-mcp-server :root (list (merge-pathnames "a/" root) (merge-pathnames "b/" root))))
+           (port (free-port))
+           (handle (lisp-mcp:serve-http server :port port :token *test-token*)))
+      (unwind-protect
+           (with-async-http ()
+             (ok (eql 200 (root-status port (merge-pathnames "a/" root))) "the first root")
+             (ok (eql 200 (root-status port (merge-pathnames "b/" root))) "the second root")
+             (ok (eql 403 (root-status port (merge-pathnames "c/" root))) "neither"))
+        (http-server-protocol:stop handle)))))
