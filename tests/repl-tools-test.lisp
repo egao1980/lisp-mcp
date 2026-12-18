@@ -1,5 +1,27 @@
 (in-package #:lisp-mcp/tests)
 
+;;; #129: the repl-spawn command string goes through parse-command-line, not a
+;;; split on spaces.
+(deftest spawn-command-words
+  (let ((here *default-pathname-defaults*))
+    (ok (equal '("ros" "+Q" "run" "--") (lisp-mcp::spawn-command "ros  +Q run --" here))
+        "runs of spaces give no empty arguments")
+    (ok (equal '("prog" "a b" "c") (lisp-mcp::spawn-command "prog \"a b\" c" here))
+        "a quoted word stays one argument")))
+
+#+windows
+(deftest spawn-command-program-path-with-spaces
+  (let* ((root (merge-pathnames (format nil "lisp-mcp-spawn-~36R/" (random (expt 36 6) (make-random-state t)))
+                                (uiop:temporary-directory)))
+         (program (merge-pathnames "Program Files/tool/sh.exe" root)))
+    (ensure-directories-exist program)
+    (with-open-file (s program :direction :output :if-exists :supersede) (write-line "x" s))
+    (unwind-protect
+         (ok (equal '("Program Files/tool/sh.exe" "x" "y")
+                    (lisp-mcp::spawn-command "Program Files/tool/sh.exe x y" root))
+             "an unquoted program path with a space is one argument")
+      (uiop:delete-directory-tree root :validate t))))
+
 ;;; #37: a job-control stop (state T) is reported, not waited on.
 #-windows
 (deftest stopped-process-is-detected

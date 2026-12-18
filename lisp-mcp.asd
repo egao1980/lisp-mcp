@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.23.0"
+  :version "0.23.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -19,7 +19,7 @@
                ;; with -32603 and fixes the barrier at EOF
                (:version "rpc-backend-stdio" "0.6.2")
                ;; 0.7.7: expected_hash takes agent-tools' whole-file sha256 digest
-               (:version "cl-stack-pathlib" "0.10.3")
+               (:version "cl-stack-pathlib" "0.17.0")
                ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
                (:version "logic-protocol" "0.8.0")
                (:version "logic-backend-datalog" "0.8.0"))
@@ -68,7 +68,7 @@
   :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
-  :version "0.23.0"
+  :version "0.23.1"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
