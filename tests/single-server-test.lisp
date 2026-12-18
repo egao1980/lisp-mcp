@@ -228,6 +228,23 @@ one), stopped after."
                      (format nil "no unasked notifications; got ~{~A~^, ~}" sent)))
             (ignore-errors (funcall c "repl-disconnect" "connection" "q"))))))))
 
+(deftest server-log-takes-an-absolute-native-path
+  ;; #123: --log is a native path; on Windows C:\...\server.log was read as a
+  ;; Unix namestring (relative "C:") and merged with the current directory
+  (with-project (root)
+    (let* ((file (merge-pathnames "logs/server.log" root))
+           (lisp-mcp::*server-log* nil)
+           (*error-output* *error-output*)
+           (*trace-output* *trace-output*)
+           (stream (lisp-mcp::open-server-log (uiop:native-namestring file))))
+      (unwind-protect
+           (progn
+             (format stream "hello~%")
+             (finish-output stream)
+             (ok (probe-file file))
+             (ok (eq stream lisp-mcp::*server-log*)))
+        (close stream)))))
+
 (deftest main-serves-code-and-image-endpoints
   ;; MAIN over HTTP: /mcp has every tool; /code and /image the two presets, so a
   ;; client keeps its two server names on one process
