@@ -61,6 +61,16 @@ else LISP_MCP_TOKEN; NIL with --no-token. Signals BAD-ARGUMENT when there is non
         (t (error 'bad-argument
                   :message "--transport http needs a token: --token-file FILE (0600), LISP_MCP_TOKEN, or --no-token"))))
 
+(defun cli-roots (opts)
+  "#127: every --root of OPTS (a PARSE-CLI plist) in order, else MCP_PROJECT_ROOT,
+else the current directory. The first is the default root."
+  (or (loop for (key value) on opts by #'cddr
+            when (eq key :root)
+              collect (if (stringp value)
+                          value
+                          (error 'bad-argument :message "--root needs a directory")))
+      (list (or (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))))
+
 (defun http-endpoints (server root tools opts)
   "#118: the endpoints of HTTP mode, ((path . server) …): SERVER (all groups, or
 --tools) at /mcp; without --tools also /code and /image, servers of the code
@@ -75,9 +85,11 @@ the old names). Each endpoint has its own sessions and images."
               (setf *state* (server-state server) *server* server))))))
 
 (defun main (&key (args (uiop:command-line-arguments)))
-  "Entry point: lisp-mcp [--transport stdio|http] [--root DIR] [--host H] [--port P]
+  "Entry point: lisp-mcp [--transport stdio|http] [--root DIR]… [--host H] [--port P]
 [--spawn slynk|swank|python|node|shell|powershell] [--attach HOST:PORT] [--backend slynk|swank]
 (--attach backend: default slynk, *DEFAULT-BACKEND*)
+--root may repeat (#127): each DIR bounds a Lisp-Mcp-Root, the first is the
+default root; with none, MCP_PROJECT_ROOT or the current directory.
 [--max-output-lines N] [--max-output-chars N] (or LISP_MCP_MAX_OUTPUT_LINES / _CHARS)
 [--verbose] (or LISP_MCP_VERBOSE=1): verbose output by default.
 [--tools GROUPS] (or LISP_MCP_TOOLS): comma list of source, edit, output, repl,
@@ -91,7 +103,7 @@ HTTP (#118, SERVE-HTTP): POST http://HOST:PORT/mcp (default 127.0.0.1:7391),
   (process-protocol:reset-inherited-exception-ports) ; #27, before anything traps
   (open-server-log (getf (parse-cli args) :log))
   (let* ((opts (parse-cli args))
-         (root (or (getf opts :root) (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))
+         (root (cli-roots opts))
          (tools (let ((spec (or (getf opts :tools) (uiop:getenv "LISP_MCP_TOOLS"))))
                   (and (stringp spec) (plusp (length (string-trim " " spec))) spec)))
          (server (make-lisp-mcp-server :root root :tools tools
@@ -121,9 +133,10 @@ HTTP (#118, SERVE-HTTP): POST http://HOST:PORT/mcp (default 127.0.0.1:7391),
                                        :host host :port port :token token
                                        :orphan-timeout (let ((s (getf opts :orphan-timeout)))
                                                          (and (stringp s) (parse-integer s)))))
-          (server-log "lisp-mcp ~A: listening on http://~A:~D/ (endpoints ~{~A~^ ~}; root ~A; token ~:[off~;on~])"
-                      *version* host port (mapcar #'first endpoints)
-                      (namestring (state-base-root (server-state server))) token)
+          (let ((roots (mapcar #'namestring (state-roots (server-state server)))))
+            (server-log "lisp-mcp ~A: listening on http://~A:~D/ (endpoints ~{~A~^ ~}; root~P ~{~A~^, ~}; token ~:[off~;on~])"
+                        *version* host port (mapcar #'first endpoints)
+                        (length roots) roots token))
           (wait-for-http-server *http-server*))
         (progn
           (mcp-backend-stdio:use-stdio-mcp-backend)

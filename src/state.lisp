@@ -178,6 +178,9 @@ server), and gives a running subagent no tool that list_changed adds.")
   ((root :initarg :root :accessor state-base-root
          :documentation "Directory pathname every tool path is resolved against, unless the
 session narrowed it (STATE-ROOT).")
+   (roots :initarg :roots :reader state-roots
+          :documentation "#127: directory truenames bounding a Lisp-Mcp-Root, in order; the first
+is STATE-BASE-ROOT, the default root.")
    (tool-groups :initarg :tool-groups :initform *tool-groups* :reader state-tool-groups
                 :documentation "Tool groups this server offers (see *TOOL-GROUPS*).")
    (spaces :initform (make-hash-table :test #'equal) :reader state-spaces
@@ -316,10 +319,30 @@ session asked for (#118, inside the server's), else the server's."
 
 (defvar *state* nil "The LISP-MCP-STATE of the running server.")
 
+(defun root-truenames (root)
+  "#127: ROOT, a pathname designator or a non-empty list of them, as a list of
+directory truenames in order, without duplicates (the first occurrence stays).
+Signals BAD-ARGUMENT for an empty list or a root that is not an existing directory."
+  (let ((roots (if (consp root) root (list root))))
+    (remove-duplicates
+     (mapcar (lambda (r)
+               (let* ((dir (and (or (stringp r) (pathnamep r))
+                                (uiop:directory-exists-p (uiop:ensure-directory-pathname r))))
+                      (true (and dir (ignore-errors (truename dir)))))
+                 (if true
+                     (uiop:ensure-directory-pathname true)
+                     (error 'bad-argument
+                            :message (format nil "Root ~A is not an existing directory" r)))))
+             roots)
+     :test #'uiop:pathname-equal :from-end t)))
+
 (defun make-state (&key (root (uiop:getcwd)) tool-groups tool-list)
-  (make-instance 'lisp-mcp-state :root (uiop:ensure-directory-pathname (truename root))
-                                 :tool-groups (parse-tool-groups tool-groups)
-                                 :tool-list (parse-tool-list tool-list)))
+  "State rooted at ROOT: a directory, or a list of directories (#127) whose first
+is the default root; a Lisp-Mcp-Root must lie inside one of them."
+  (let ((roots (root-truenames root)))
+    (make-instance 'lisp-mcp-state :root (first roots) :roots roots
+                                   :tool-groups (parse-tool-groups tool-groups)
+                                   :tool-list (parse-tool-list tool-list))))
 
 (defun group-on-p (group &key (state *state*))
   (and (member group (state-tool-groups state)) t))
