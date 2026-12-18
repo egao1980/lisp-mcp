@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.21.0"
+  :version "0.22.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -13,7 +13,7 @@
                (:version "repl-backend-slynk" "0.3.1")
                (:version "process-protocol" "0.6.0")
                (:version "process-backend-uiop" "0.3.7")
-               (:version "mcp-protocol" "0.4.1")
+               (:version "mcp-protocol" "0.9.0")
                (:version "mcp-backend-stdio" "0.4.0")
                ;; #90: concurrent serve (0.4.0); 0.6.1 answers a handler's serious-condition
                ;; with -32603 and fixes the barrier at EOF
@@ -52,14 +52,23 @@
   :in-order-to ((test-op (test-op "lisp-mcp/tests"))))
 
 (defsystem "lisp-mcp/http"
-  :description "Streamable HTTP transport for lisp-mcp"
+  :description "Streamable HTTP transport for lisp-mcp: one long-lived server for every client session (#118)"
   ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
   ;; which it loads at run time: depend on it, so it is installed with the transport
-  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.3.0")
-               "http-server-backend-hunchentoot"))
+  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
+               "http-server-backend-hunchentoot"
+               (:version "http-server-protocol" "0.9.0")
+               ;; #118: the token compare (constant-time-equal needs no backend)
+               (:version "secrets-protocol" "0.2.0")
+               ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
+               ;; RAND_bytes through cl-stack-ssl (Hunchentoot loads it anyway).
+               ;; No ironclad: too slow to load for a tool binary (tested).
+               (:version "crypto-protocol" "0.11.0") "cl-stack-ssl")
+  :pathname "src"
+  :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
-  :version "0.21.0"
+  :version "0.22.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -77,6 +86,13 @@
 
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+               "babel"
+               ;; #118: the client side of the HTTP tests (the stack's own HTTP client)
+               "http-protocol"
+               "http-backend-async"
+               "event-protocol"
+               "event-backend-libuv"
+               "http-server-protocol"
                ;; #61: the client end, to drive a child server over stdio
                (:version "mcp-protocol" "0.4.1") (:version "mcp-backend-stdio" "0.4.0"))
   :pathname "tests"
@@ -99,7 +115,11 @@
                (:file "groups-test")
                (:file "check-test")
                (:file "index-test")
-               (:file "stability-test"))
+               (:file "stability-test")
+               ;; #117: nothing unasked reaches a client
+               (:file "quiet-test")
+               ;; #118: the single HTTP server
+               (:file "single-server-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

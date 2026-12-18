@@ -41,8 +41,7 @@
 
 (defun new-inspector-handle (conn root)
   "A handle for the view ROOT (→ INSPECTOR-VIEW) opened on CONN; it owns CONN's inspector."
-  (let ((live (bt2:with-lock-held ((state-lock *state*))
-                (loop for c being the hash-values of (state-connections *state*) collect c))))
+  (let ((live (all-connections *state*)))
     (bt2:with-lock-held (*inspector-lock*)
       (let* ((id (format nil "i~D" (incf *inspector-counter*)))
              (handle (make-inspector-handle id conn root)))

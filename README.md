@@ -13,7 +13,7 @@ A Common Lisp [MCP](https://modelcontextprotocol.io) server with three layers. B
 ```bash
 ros install egao1980/lisp-mcp            # or put the checkout on the ASDF path
 lisp-mcp --root ~/src/my-project         # stdio
-lisp-mcp --transport http --port 3000    # Streamable HTTP (loads lisp-mcp/http)
+lisp-mcp --transport http --token-file F # one server for every session (POST :7391/mcp; see below)
 lisp-mcp --spawn slynk                   # start with a fresh SBCL+Slynk image attached
 lisp-mcp --attach 127.0.0.1:4005         # or attach to your running Sly (--backend swank for SLIME)
 lisp-mcp --spawn python                  # or start with a Python session (node, shell, powershell)
@@ -52,6 +52,27 @@ ASDF registry. `+Q` keeps Quicklisp out: Roswell's `-Q` turns it on.
 ```json
 { "mcpServers": { "lisp-mcp": { "command": "lisp-mcp", "args": ["--root", "."] } } }
 ```
+
+## One server for every session (0.22.0, [#118](https://github.com/egao1980/lisp-mcp/issues/118))
+
+One long-lived process over `--transport http` on loopback serves both tool sets to every client session. Clients connect by URL; images live in the server, so a dropped client or a reconnect keeps them.
+
+```sh
+lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/state/lisp-mcp/token \
+         --log ~/.local/state/lisp-mcp/server.log [--orphan-timeout SECONDS] [--no-token]
+# endpoints: POST http://127.0.0.1:7391/mcp (all), /code, /image   health: GET /health → "lisp-mcp 0.22.0"
+```
+
+- **Endpoints.** `/mcp` has every tool (or the `--tools` groups). Without `--tools` the process also serves `/code` and `/image`, servers of the `code` and `image` presets: a client that used two stdio servers mounts the two URLs under the same names, so its tool names do not change. Each endpoint has its own sessions and images. Each HTTP request runs on a server thread of its own: an eval that blocks holds only its request; a `source-read` from another session answers meanwhile.
+- **Sessions own images.** The owner is the MCP session (`Mcp-Session-Id`). Each session has its own connections, default connection, channels and tool visibility, so two sessions can each spawn `img` and never see or disturb the other's. Clients that send no session id share one default space (as stdio does).
+- **Other sessions' images.** `repl-list` shows them after the session's own: name, session label (`s3`; never the session id, which is that session's credential), `live` or `ended`, idle time. They are not addressed by name. `repl-connect {"adopt": "NAME"}` takes one over (`name` renames it; `LABEL/NAME`, e.g. `s3/img`, picks the session when two have that name); then it is the caller's, to use or `repl-disconnect`.
+- **When a session ends** (DELETE, or idle past the transport's session timeout, 3600 s) its images are kept and listed as `ended`: a reconnecting client adopts them. `--orphan-timeout SECONDS` stops the images of an ended session nobody adopted within that time. Default: keep.
+- **Root per session.** `--root` bounds the server. A request may narrow it with the header `Lisp-Mcp-Root: <absolute dir>` (an existing directory inside `--root`, else 403). Relative paths, containment checks, edits and spawn directories then use that root.
+- **Guard.** Binds 127.0.0.1 by default. Host and Origin must name the loopback server (`middleware-cors:wrap-origin-guard`, through `mcp-backend-streamable-http:make-mcp-app`), else 403. Bodies over 8 MiB are refused (`http-server-protocol:*max-request-body-bytes*`).
+- **Token.** HTTP mode needs `Authorization: Bearer <token>`; the token is read from `--token-file` (keep it 0600) or `LISP_MCP_TOKEN`. The server evaluates code, and a loopback port is open to every local process. Missing or wrong → 401 (compared in constant time). `--no-token` turns it off for a throwaway run. `GET /health` needs no token and tells only the version.
+- **Quiet (#117).** A client that did not send `logging/setLevel` gets responses, `tools/list_changed` and the `resources/updated` it subscribed to; nothing else. A job's end: `job-wait`, `job-status`, or subscribe to `lisp-job://jN`. The server's own notes go to `--log FILE`, never to stdout or stderr.
+- **Launcher.** The workspace launcher (`lisp-mcp.sh server start|status|stop|restart|headers|url`) starts one server per user under a lock, keeps its pid, port, version and token in `${XDG_STATE_HOME:-~/.local/state}/lisp-mcp/`, and prints the headers a client sends (Claude Code `headersHelper`).
+- Over HTTP a notification outside a request (`resources/updated`, `list_changed`) is not delivered: the transport has no GET stream.
 
 ## Tool groups
 
@@ -136,7 +157,7 @@ Locators: `defun foo`, `defmethod print-object (my-class t)`, `path:0.2.1`, `lin
 
 **Terse by default.** Output is short unless a call passes `verbose: true` (or the server runs with `--verbose` / `LISP_MCP_VERBOSE=1`). Terse mode drops the next-step hints, shows 4 backtrace frames instead of 12 in a debugger report, reports a written edit as `(+a -b lines)` instead of its diff (dry runs always show the diff), and drops Rove's passing assertions from `repl-run-tests`/`repl-load-system`, so failures, test names and the summary are what come back. Only the tools with a verbose form (`edit-*`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `debug-*`, `inspect*`) carry the argument.
 
-**Long runs become jobs.** `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `debug-invoke-restart` and `debug-step` run in a worker thread. The call waits up to its `timeout` (60 s; 300 for `repl-load-system`, 600 for `repl-run-tests`). If the work takes longer, the evaluation keeps running in the image and the call returns at once: "still running as job jN; do not start another copy …". When the job ends the server sends a log message (logger `lisp-mcp/jobs`) and keeps the result, cut to the output limits like any result (a long one gets an `oN` id). `job-status` reads it, `job-wait` blocks for at most 300 s, `job-list` lists jobs, `job-cancel` interrupts the evaluation (`repl-interrupt`), and the job then reports the debugger state. A call with the same tool and arguments (`timeout` and `verbose` aside) as a running job does not start a second copy: it returns that job's id. An error in the worker is transferred to the call still waiting, or recorded as the job's failure. Over HTTP the completion message is sent only if the transport can notify outside a request; `job-status` always works. A job whose result is a debugger (its request waits there for a restart) ends in state `debugger`, and its message says "is in the debugger" and to answer with `debug-invoke-restart` (0.9.0). `job-wait` returns after the log message is sent.
+**Long runs become jobs.** `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `debug-invoke-restart` and `debug-step` run in a worker thread. The call waits up to its `timeout` (60 s; 300 for `repl-load-system`, 600 for `repl-run-tests`). If the work takes longer, the evaluation keeps running in the image and the call returns at once: "still running as job jN; do not start another copy …". When the job ends the server tells subscribers of `lisp-job://jN` (`resources/updated`), sends a log message (logger `lisp-mcp/jobs`) only to a client that set a level with `logging/setLevel` (0.22.0, #117), and keeps the result, cut to the output limits like any result (a long one gets an `oN` id). `job-status` reads it, `job-wait` blocks for at most 300 s, `job-list` lists jobs, `job-cancel` interrupts the evaluation (`repl-interrupt`), and the job then reports the debugger state. A call with the same tool and arguments (`timeout` and `verbose` aside) as a running job does not start a second copy: it returns that job's id. An error in the worker is transferred to the call still waiting, or recorded as the job's failure. Over HTTP neither reaches the client outside a request; `job-wait` and `job-status` always work. A job whose result is a debugger (its request waits there for a restart) ends in state `debugger`, and its message says "is in the debugger" and to answer with `debug-invoke-restart` (0.9.0). `job-wait` returns once the job is reported.
 
 **Lenient arguments.** `"false"` and `"20"` for booleans and integers, and `expectedHash` or `expected-hash` for `expected_hash`, are accepted (mcp-protocol `repair-tool-arguments`).
 

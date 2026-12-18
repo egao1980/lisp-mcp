@@ -31,10 +31,15 @@ get the serving thread's values instead.")
              (format s "~A is outside the project root ~A" (offending-path c) (offending-root c)))))
 
 (define-condition unknown-connection (lisp-mcp-error)
-  ((name :initarg :name :reader connection-name))
+  ((name :initarg :name :reader connection-name)
+   (elsewhere :initarg :elsewhere :initform '() :reader unknown-connection-elsewhere
+              :documentation "#118: labels of other sessions that have a connection of that name."))
   (:report (lambda (c s)
              (format s "No connection named ~S; use repl-list, repl-connect or repl-spawn"
-                     (connection-name c)))))
+                     (connection-name c))
+             (alexandria:when-let ((others (unknown-connection-elsewhere c)))
+               (format s ". Session ~{~A~^, ~} ~:[has~;have~] one: repl-connect adopt=~A takes it over"
+                       others (rest others) (connection-name c))))))
 
 (define-condition no-connection (lisp-mcp-error) ()
   (:report "No live image: call repl-spawn (fresh SBCL; or backend python, node, shell, powershell) or repl-connect (running server) first"))
@@ -170,18 +175,15 @@ server), and gives a running subagent no tool that list_changed adds.")
                :message (format nil "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*)))))
 
 (defclass lisp-mcp-state ()
-  ((root :initarg :root :accessor state-root
-         :documentation "Directory pathname every tool path is resolved against.")
+  ((root :initarg :root :accessor state-base-root
+         :documentation "Directory pathname every tool path is resolved against, unless the
+session narrowed it (STATE-ROOT).")
    (tool-groups :initarg :tool-groups :initform *tool-groups* :reader state-tool-groups
                 :documentation "Tool groups this server offers (see *TOOL-GROUPS*).")
-   (connections :initform (make-hash-table :test #'equal) :reader state-connections)
-   (default :initform nil :accessor state-default-connection)
-   (channels :initform (make-hash-table :test #'equal) :reader state-channels
-             :documentation "Channel name → REPL-CHANNEL.")
-   (languages :initform (make-hash-table :test #'equal) :reader state-languages
-              :documentation "Connection name → language keyword (:COMMON-LISP, :PYTHON …), asked once.")
-   (traces :initform (make-hash-table :test #'equal) :reader state-traces
-           :documentation "Connection name → trace entries (strings, newest first) not shown yet.")
+   (spaces :initform (make-hash-table :test #'equal) :reader state-spaces
+           :documentation "#118: session key (see SPACE-KEY-OF) → its SESSION-SPACE.")
+   (space-counter :initform 0 :accessor state-space-counter)
+   (spaces-lock :initform (bt2:make-lock :name "lisp-mcp session spaces") :reader state-spaces-lock)
    (image-indentation :initform '() :accessor state-image-indentation
                       :documentation "(name . spec) hints sent by connected images.")
    (source-cache :initform nil :accessor state-source-cache)
@@ -202,18 +204,115 @@ has ended. Set by LISP-MCP/AGENT:MAKE-LISP-TOOLS (H4b image events).")
    ;; 0.14.0 (#43): which tools tools/list shows (visibility.lisp)
    (tool-list :initarg :tool-list :initform :live :reader state-tool-list
               :documentation "A *TOOL-LIST-MODES* keyword.")
-   (visibility :initform nil :accessor state-visibility
-               :documentation "The tool visibility program (logic-protocol), built on first use.")
-   (connection-facts :initform (make-hash-table :test #'equal) :reader state-connection-facts
-                     :documentation "Connection name → the visibility facts it asserted.")
    (visibility-lock :initform (bt2:make-lock :name "lisp-mcp tool visibility") :reader state-visibility-lock)
-   (dead :initform (make-hash-table :test #'equal) :reader state-dead
-         :documentation "0.14.2 (#66): connection name → why the image ended it (it exited,
-its socket closed). Kept, and shown by repl-list, until repl-disconnect.")
    (server :initform nil :accessor state-server
            :documentation "The MCP-SERVER serving this state, told when its tool list changes; NIL for an agent tool source.")
+   (log-sessions :initform (make-hash-table :test #'equal) :reader state-log-sessions
+                 :documentation "#117: client sessions (MCP:*MCP-SESSION* keys) that sent logging/setLevel. Only
+they get log messages: a client that did not ask prints them in its console.")
+   (session-timeout :initform nil :accessor state-session-timeout
+                    :documentation "#118: seconds an idle client session lives on the transport (SERVE-HTTP), or NIL.")
    (lock :initform (bt2:make-lock :name "lisp-mcp state") :reader state-lock))
-  (:documentation "State of one lisp-mcp server or agent tool source: the root, image connections, channels, stored outputs, jobs and tool visibility."))
+  (:documentation "State of one lisp-mcp server or agent tool source: the root, the session spaces
+(image connections, channels, tool visibility), stored outputs and jobs."))
+
+;;; #118: session spaces. Over HTTP one server serves many client sessions;
+;;; each has its own connections, default connection, channels, dead marks and
+;;; tool visibility, so two sessions can both spawn "img". The functions below
+;;; (STATE-CONNECTIONS, STATE-DEFAULT-CONNECTION …) answer for the current
+;;; space: the one *SPACE* names (an image listener, a job worker), else the
+;;; one of the request's session (MCP:*MCP-SESSION*). Stdio, an agent tool
+;;; source and clients that send no session id have the default space (key NIL).
+
+(defstruct (session-space (:conc-name space-) (:constructor make-session-space (key label)))
+  (key nil :read-only t)
+  (label "default" :read-only t)
+  (connections (make-hash-table :test #'equal))
+  (default nil)
+  (channels (make-hash-table :test #'equal))
+  (languages (make-hash-table :test #'equal))
+  (traces (make-hash-table :test #'equal))
+  (dead (make-hash-table :test #'equal))
+  (connection-facts (make-hash-table :test #'equal))
+  (visibility nil)
+  (root nil)
+  (ended nil)
+  (last-seen (get-universal-time)))
+
+(defvar *space* nil
+  "#118: the SESSION-SPACE an image listener or a job worker acts for; NIL in a
+request, whose session names it.")
+
+(defvar *request-root* nil
+  "#118: the root the current HTTP request asked for (header Lisp-Mcp-Root), a
+directory pathname inside the server's root, or NIL.")
+
+(defun space-key-of (session)
+  "The space key of MCP session SESSION: its id string; NIL (the default space)
+for stdio and for a request without a session id (a one-off key)."
+  (and (stringp session) session))
+
+(defun find-space (state key &key create)
+  "STATE's space for KEY; made with CREATE."
+  (bt2:with-lock-held ((state-spaces-lock state))
+    (or (gethash key (state-spaces state))
+        (and create
+             (setf (gethash key (state-spaces state))
+                   (make-session-space key (if key
+                                               (format nil "s~D" (incf (state-space-counter state)))
+                                               "default")))))))
+
+(defun current-space (&optional (state *state*))
+  "The session space calls act in now (see *SPACE*). A request marks its
+space seen, and records the root it asked for."
+  (if (and *space* (eq *space* (find-space state (space-key *space*))))
+      *space*
+      (let ((space (find-space state (space-key-of mcp:*mcp-session*) :create t)))
+        (setf (space-last-seen space) (get-universal-time))
+        (when *request-root* (setf (space-root space) *request-root*))
+        space)))
+
+(defun all-spaces (&optional (state *state*))
+  "STATE's session spaces, default first, then by label."
+  (bt2:with-lock-held ((state-spaces-lock state))
+    (sort (loop for s being the hash-values of (state-spaces state) collect s)
+          (lambda (a b) (cond ((null (space-key a)) (not (null (space-key b))))
+                              ((null (space-key b)) nil)
+                              (t (< (parse-integer (space-label a) :start 1)
+                                    (parse-integer (space-label b) :start 1))))))))
+
+(defun all-connections (&optional (state *state*))
+  "Every connection of every session space of STATE."
+  (loop for space in (all-spaces state)
+        append (bt2:with-lock-held ((state-lock state))
+                 (loop for c being the hash-values of (space-connections space) collect c))))
+
+(defun state-connections (state) (space-connections (current-space state)))
+
+(defun state-default-connection (state) (space-default (current-space state)))
+
+(defun (setf state-default-connection) (name state) (setf (space-default (current-space state)) name))
+
+(defun state-channels (state) (space-channels (current-space state)))
+
+(defun state-languages (state) (space-languages (current-space state)))
+
+(defun state-traces (state) (space-traces (current-space state)))
+
+(defun state-dead (state) (space-dead (current-space state)))
+
+(defun state-connection-facts (state) (space-connection-facts (current-space state)))
+
+(defun state-visibility (state) (space-visibility (current-space state)))
+
+(defun (setf state-visibility) (program state) (setf (space-visibility (current-space state)) program))
+
+(defun state-root (state)
+  "The root STATE's tools resolve paths against: the one the request or its
+session asked for (#118, inside the server's), else the server's."
+  (or *request-root*
+      (space-root (current-space state))
+      (state-base-root state)))
 
 (defvar *state* nil "The LISP-MCP-STATE of the running server.")
 
@@ -306,13 +405,99 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
             (loop for k being the hash-keys of (state-connections state) return k))))
   (note-connection name nil :state state))
 
+(defun space-live-p (space &key (state *state*))
+  "#118: true while SPACE's client session lasts (the default space always): not
+ended with DELETE (SERVE-HTTP sees it), and not idle past the transport's
+session timeout."
+  (or (null (space-key space))
+      (and (not (space-ended space))
+           (let ((timeout (state-session-timeout state)))
+             (or (null timeout)
+                 (<= (- (get-universal-time) (space-last-seen space)) timeout))))))
+
+(defun sessions-with-connection (name &key (state *state*))
+  "Labels of the session spaces other than the current one with a connection NAME."
+  (let ((mine (current-space state)))
+    (loop for space in (all-spaces state)
+          when (and (not (eq space mine))
+                    (bt2:with-lock-held ((state-lock state))
+                      (nth-value 1 (gethash name (space-connections space)))))
+            collect (space-label space))))
+
+(defun other-session-images (&key (state *state*))
+  "#118: ((name label live-p idle-seconds) …), the connections of the other
+session spaces, by session then name."
+  (let ((mine (current-space state))
+        (now (get-universal-time)))
+    (loop for space in (all-spaces state)
+          unless (eq space mine)
+            append (let ((live (space-live-p space :state state))
+                         (idle (- now (space-last-seen space))))
+                     (mapcar (lambda (name) (list name (space-label space) live idle))
+                             (sort (bt2:with-lock-held ((state-lock state))
+                                     (alexandria:hash-table-keys (space-connections space)))
+                                   #'string<))))))
+
+(defun adopt-connection (name &key from new-name (state *state*))
+  "#118: move connection NAME of another session space (the one labelled FROM,
+when several have it) into the current one, as NEW-NAME (default NAME), now
+its default. Its channels, dead mark, language and trace entries move with it;
+its events go to this session from now on. → the connection, its name here and
+the label of the session it came from."
+  (let* ((mine (current-space state))
+         (target (or new-name name))
+         (candidates (loop for space in (all-spaces state)
+                           when (and (not (eq space mine))
+                                     (or (null from) (string-equal from (space-label space)))
+                                     (bt2:with-lock-held ((state-lock state))
+                                       (nth-value 1 (gethash name (space-connections space)))))
+                             collect space)))
+    (cond ((null candidates)
+           (error 'bad-argument
+                  :message (format nil "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from)))
+          ((rest candidates)
+           (error 'bad-argument
+                  :message (format nil "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name))))
+    (let* ((from-space (first candidates))
+           (conn (bt2:with-lock-held ((state-lock state))
+                   (when (nth-value 1 (gethash target (space-connections mine)))
+                     (error 'bad-argument
+                            :message (format nil "This session already has a connection named ~S: pass name to adopt it under another" target)))
+                   (let ((conn (gethash name (space-connections from-space))))
+                     (flet ((move (table-of)
+                              (multiple-value-bind (value found) (gethash name (funcall table-of from-space))
+                                (when found
+                                  (setf (gethash target (funcall table-of mine)) value)
+                                  (remhash name (funcall table-of from-space))))))
+                       (move #'space-connections) (move #'space-dead) (move #'space-languages) (move #'space-traces))
+                     (loop for (channel-name . channel) in (loop for k being the hash-keys of (space-channels from-space)
+                                                                   using (hash-value ch)
+                                                                 when (eq (repl:repl-channel-connection ch) conn)
+                                                                   collect (cons k ch))
+                           do (remhash channel-name (space-channels from-space))
+                              (setf (gethash channel-name (space-channels mine)) channel))
+                     (when (equal (space-default from-space) name)
+                       (setf (space-default from-space)
+                             (loop for k being the hash-keys of (space-connections from-space) return k)))
+                     (setf (space-default mine) target)
+                     conn))))
+      (let ((*space* from-space)) (note-connection name nil :state state))
+      (let ((*space* mine))
+        (watch-connection target conn)
+        (unless (bt2:with-lock-held ((state-lock state)) (nth-value 1 (gethash target (space-dead mine))))
+          (note-connection target conn :state state)))
+      (values conn target (space-label from-space)))))
+
 (defun find-connection (&optional name (state *state*))
-  "Connection NAME, or the default one."
-  (bt2:with-lock-held ((state-lock state))
-    (let ((name (or name (state-default-connection state))))
-      (cond ((null name) (error 'no-connection))
-            ((gethash name (state-connections state)))
-            (t (error 'unknown-connection :name name))))))
+  "Connection NAME, or the default one, of the current session space."
+  (multiple-value-bind (conn name)
+      (bt2:with-lock-held ((state-lock state))
+        (let ((name (or name (state-default-connection state))))
+          (values (and name (gethash name (state-connections state))) name)))
+    (cond (conn)
+          ((null name) (error 'no-connection))
+          (t (error 'unknown-connection :name name
+                                        :elsewhere (sessions-with-connection name :state state))))))
 
 (defun registered-name (conn &key (state *state*))
   "The name CONN is registered under, or NIL."

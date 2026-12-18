@@ -16,4 +16,5 @@
            #:no-connection
            #:main
            ;; H4a form scanner (pure)
-           #:form-resources))
+           #:form-resources
+           #:serve-http))
