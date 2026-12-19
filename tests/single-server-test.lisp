@@ -316,6 +316,23 @@ one), stopped after."
                                                            ("Lisp-Mcp-Root" . "/"))))
           "a session root outside the server root is refused"))))
 
+(deftest edits-keep-non-ascii-code
+  ;; #132: the Hunchentoot backend read request bodies as Latin-1, so code with
+  ;; a non-ASCII character reached the file as mojibake.
+  (with-project (root)
+    (write-project-file root "marks.lisp" "(defun mark () 1)")
+    (with-http-server (port root)
+      (let* ((c (client-caller (http-client port :root root) 60))
+             (text (map 'string #'code-char '(10003 32 215 32 1103)))
+             (code (format nil "(defun mark () ~S)" text)))
+        (multiple-value-bind (reply error)
+            (apply c "edit" (edit-args (list "path" "marks.lisp" "op" "replace"
+                                             "locator" "defun mark" "code" code)))
+          (ng error reply))
+        (ok (search text (uiop:read-file-string (merge-pathnames "marks.lisp" root)
+                                                :external-format :utf-8))
+            "the file holds the characters sent")))))
+
 (defun root-status (port dir)
   "HTTP status of an initialize whose Lisp-Mcp-Root is DIR."
   (raw-http port "POST" "/mcp" :body (legacy-initialize 1)
