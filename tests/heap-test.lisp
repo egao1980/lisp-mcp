@@ -1,0 +1,67 @@
+(in-package #:lisp-mcp/tests)
+
+;;; lisp-mcp#137: source-check on a file in no repository read every Lisp file
+;;; under the root. With the root a home directory (16k files, 159 MB of
+;;; source, about 25 times that as parsed sources) the heap ran out and the
+;;; server died. A project scan now has a read budget: a byte limit and a
+;;; heap check; the files past it are left out with a note.
+
+(defparameter *issue-137-file*
+  "(in-package :cl-user)
+
+(defun plain (x) (1+ x))
+
+(defvar *m* #w(module (func $f (result i32) (i32.const 0x1))))
+
+(defun after (y) (* 2 y))
+")
+
+(defun write-plain-files (root n)
+  "N plain files under ROOT/other/, in no repository."
+  (dotimes (i n)
+    (write-project-file root (format nil "other/f~3,'0D.lisp" i)
+                        (format nil "(defun f~D (x) (list x ~D))~%(defmacro m~D (&body b) `(progn ,@b))~%" i i i))))
+
+(deftest issue-137-file-is-checked
+  (with-project (root)
+    (write-project-file root "probe.lisp" *issue-137-file*)
+    (let ((out (call "source-check" "path" "probe.lisp")))
+      (ok (search "note opaque-syntax" out) out)
+      (ok (not (search "error" out)) out)
+      (ok (not (search "skipped" out)) "a small project is read whole"))))
+
+(deftest project-scan-stops-at-read-limit
+  (with-project (root)
+    (write-project-file root "probe.lisp" *issue-137-file*)
+    (write-plain-files root 40)
+    (let* ((lisp-mcp::*project-read-limit* 600)
+           (lisp-mcp::*files-read* '())
+           (out (call "source-check" "path" "probe.lisp")))
+      (ok (search "note opaque-syntax" out) "the file itself is still checked")
+      (ok (search "project read limit" out) out)
+      (ok (< (length lisp-mcp::*files-read*) 20)
+          (format nil "read ~D files of 41" (length lisp-mcp::*files-read*))))))
+
+(deftest project-scan-stops-when-heap-is-full
+  (with-project (root)
+    (write-project-file root "probe.lisp" *issue-137-file*)
+    (write-plain-files root 5)
+    (let* ((lisp-mcp::*project-heap-fraction* 0)
+           (out (call "source-check" "path" "probe.lisp")))
+      (ok (search "note opaque-syntax" out))
+      (ok (search "heap is nearly full" out) out))))
+
+(deftest edits-learn-indentation-within-the-budget
+  ;; the 0.22.0 crash: an edit learning &body macros parsed every macro file
+  ;; of the root at once (INDENTATION-SOURCES)
+  (with-project (root)
+    (write-project-file root "probe.lisp" *issue-137-file*)
+    (write-plain-files root 40)
+    (let ((lisp-mcp::*project-read-limit* 600))
+      (edit "op" "replace" "path" "probe.lisp" "locator" "(defun after ___)" "code" "(defun after (y) (* 3 y))")
+      (ok (search "(* 3 y)" (file-text root "probe.lisp")))
+      (ok (search "#w(module (func $f (result i32) (i32.const 0x1)))" (file-text root "probe.lisp")))
+      (let* ((lisp-mcp::*state* (lisp-mcp::server-state *server*))
+             (macro-files (lisp-mcp::indentation-sources (lisp-mcp::index-scope root))))
+        (ok (< (length macro-files) 20)
+            (format nil "parsed ~D macro files of 40" (length macro-files)))))))

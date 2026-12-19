@@ -406,9 +406,12 @@ its package forms when only they do. → (values sources skipped)."
 
 (defun indentation-sources (entries)
   "What learning indentation reads of ENTRIES: the macro files, and the
-package forms of the others."
-  (loop for (path . s) in entries
-        when (summary-macro-p s)
-          append (handler-case (list (cached-source path)) (error () '()))
-        else when (summary-package-text s)
-               collect (package-source path s)))
+package forms of the others. #137: macro files past the read budget
+(MAKE-READ-BUDGET) are left out, so a huge root cannot exhaust the heap."
+  (let ((budget (make-read-budget)))
+    (loop for (path . s) in entries
+          when (summary-macro-p s)
+            append (and (funcall budget path)
+                        (handler-case (list (cached-source path)) (error () '())))
+          else when (summary-package-text s)
+                 collect (package-source path s))))
