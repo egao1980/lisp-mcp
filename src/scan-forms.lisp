@@ -1039,12 +1039,16 @@ LITERAL: X is not evaluated (defpackage, in-package), so any symbol names one."
 ;;; Entry point
 
 (defun %cst-markers (forms scan)
-  "Pre-pass over the CST: emit lisp:read-eval for #. and #S. → T when a #n= /
-#n# label is present (its value may be circular). Branches the features
-exclude are never read by the image, so they are not walked."
+  "Pre-pass over the CST: emit lisp:read-eval for #., #S and regions in
+another readtable's syntax. Returns T when a #n= / #n# label is present (its
+value may be circular). Branches the features exclude are never read by the
+image, so they are not walked."
   (labels ((walk (node)
              (case (src:node-kind node)
                ((:label-definition :label-reference) (return-from %cst-markers t))
+               ;; another readtable's syntax (#w(...), [a, b]): its reader macro runs
+               ;; at read time, unseen (lisp-mcp#135)
+               (:opaque (%emit scan "lisp:read-eval"))
                (:dispatch
                 (let ((text (src:node-text node)))
                   (when (or (src:read-eval-placeholder-p (src:node-value node))

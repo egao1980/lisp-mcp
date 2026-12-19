@@ -45,13 +45,17 @@ one), stopped after."
       t))
 
 (defun load-closure (name)
-  "Names of every system NAME depends on, NAME included (asdf:system-depends-on)."
+  "Names of every system NAME depends on on this Lisp, NAME included
+(asdf:system-depends-on; a :feature dependency when its feature holds)."
   (let ((seen (make-hash-table :test #'equal)))
     (labels ((dep-name (dep)
                (cond ((stringp dep) dep)
                      ((symbolp dep) (string-downcase dep))
                      ((and (consp dep) (eq (first dep) :version)) (dep-name (second dep)))
-                     ((and (consp dep) (eq (first dep) :feature)) (dep-name (third dep)))
+                     ;; a (:feature X dep) loads only where X holds: the closure of this Lisp's
+                     ;; build (ABCL's own branch: cl-stack-icu4j#13)
+                     ((and (consp dep) (eq (first dep) :feature))
+                      (and (uiop:featurep (second dep)) (dep-name (third dep))))
                      ((and (consp dep) (eq (first dep) :require)) nil)))
              (walk (system-name)
                (let ((key (string-downcase system-name)))
