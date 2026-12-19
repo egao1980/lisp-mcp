@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.23.1"
+  :version "0.23.2"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -56,7 +56,7 @@
   ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
   ;; which it loads at run time: depend on it, so it is installed with the transport
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
-               "http-server-backend-hunchentoot"
+               (:version "http-server-backend-hunchentoot" "0.6.3")
                (:version "http-server-protocol" "0.9.0")
                ;; #118: the token compare (constant-time-equal needs no backend)
                (:version "secrets-protocol" "0.2.0")
@@ -68,7 +68,7 @@
   :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
-  :version "0.23.1"
+  :version "0.23.2"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
