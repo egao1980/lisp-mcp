@@ -184,38 +184,77 @@ pattern or selector learns the project's &body macros first (roles)."
 BAD-ARGUMENT that lists what to use instead."
   (call-with-locator parsed locator (lambda (parsed-locator) (src:locate parsed parsed-locator))))
 
+(defparameter *project-read-limit* (* 48 1024 1024)
+  "#137: most bytes of source one project scan reads. A parsed file takes
+about 25 times its size in the heap; the files past the limit are left out
+with a note. The largest repositories in use (CCL, SBCL) stay under it.")
+
+(defparameter *project-heap-fraction* 6/10
+  "#137: a project scan reads another file only while the heap in use is
+under this fraction of the dynamic space (checked again after a full GC).")
+
+(defun heap-headroom-p ()
+  "True while the heap in use is under *PROJECT-HEAP-FRACTION* of the dynamic
+space, after a full GC when it is not."
+  #+sbcl
+  (flet ((under () (< (sb-kernel:dynamic-usage) (* *project-heap-fraction* (sb-ext:dynamic-space-size)))))
+    (or (under) (progn (sb-ext:gc :full t) (under))))
+  #-sbcl t)
+
+(defun make-read-budget ()
+  "#137: a function of a project file, true while one scan may still read it:
+at most *PROJECT-READ-LIMIT* bytes of source in all, and only while the heap
+has room. Once it refuses it keeps refusing. Second value: why not."
+  (let ((bytes 0) (refused nil))
+    (lambda (file)
+      (let ((size (or (nth-value 1 (path-stat file)) 0)))
+        (cond (refused (values nil refused))
+              ((> (+ bytes size) *project-read-limit*)
+               (values nil (setf refused (if (< *project-read-limit* 1048576)
+                                             (format nil "not read: project read limit (~D bytes of source) reached" *project-read-limit*)
+                                             (format nil "not read: project read limit (~D MB of source) reached" (ceiling *project-read-limit* 1048576))))))
+              ((not (heap-headroom-p))
+               (values nil (setf refused "not read: the server's heap is nearly full")))
+              (t (incf bytes size) t))))))
+
 (defun project-sources (&key (progress-message "Reading") (directory (state-root *state*)))
   "Parsed sources of every project file under DIRECTORY (default the root;
 PROJECT-DIRECTORY gives a file's repository). One that vanished since the
 listing or cannot be read is left out (and dropped from the cache), so it
 cannot fail a call on another file; cached files no longer listed are
-dropped (#82). Second value: ((relative-name . reason) …) for those."
+dropped (#82). #137: the files past the read budget (MAKE-READ-BUDGET) are
+left out too, so a root without repositories (a home directory) cannot
+exhaust the heap. Second value: ((relative-name . reason) ...) for those."
   (let ((skipped '())
+        (budget (make-read-budget))
         (files (project-files :directory directory)))
     (prune-cache directory (mapcar #'namestring files))
     (values (remove nil (call-with-progress
                          files progress-message
                          (lambda (file)
-                           (handler-case (cached-source file)
-                             (error (e)
-                               (forget-source file)
-                               (push (cons (relative-name file)
-                                           (if (probe-file file)
-                                               (substitute #\Space #\Newline (princ-to-string e))
-                                               "deleted"))
-                                     skipped)
-                               nil)))))
+                           (multiple-value-bind (ok why) (funcall budget file)
+                             (if (not ok)
+                                 (progn (push (cons (relative-name file) why) skipped) nil)
+                                 (handler-case (cached-source file)
+                                   (error (e)
+                                     (forget-source file)
+                                     (push (cons (relative-name file)
+                                                 (if (probe-file file)
+                                                     (substitute #\Space #\Newline (princ-to-string e))
+                                                     "deleted"))
+                                           skipped)
+                                     nil)))))))
             (nreverse skipped))))
 
 (defun skipped-note (skipped)
   "A note naming the project files PROJECT-SOURCES left out, or \"\"."
   (if (null skipped)
       ""
-      (format nil "(skipped ~D project file~:P that could not be read:~{~%  ~A~})~%"
+      (format nil "(skipped ~D project file~:P that could not be read or were past the read limit:~{~%  ~A~})~%"
               (length skipped)
               (loop for (name . reason) in (subseq skipped 0 (min 5 (length skipped)))
                     collect (format nil "~A: ~A" name
-                                    (if (> (length reason) 160) (format nil "~A…" (subseq reason 0 160)) reason))))))
+                                    (if (> (length reason) 160) (format nil "~A~A" (subseq reason 0 160) (code-char 8230)) reason))))))
 
 
 ;;; Source tools (read only)
