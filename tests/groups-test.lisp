@@ -32,7 +32,9 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 (deftest tool-group-parsing
   (ok (equal (lisp-mcp::parse-tool-groups nil) lisp-mcp::*tool-groups*))
   (ok (equal (lisp-mcp::parse-tool-groups "code") '(:source :edit :output)))
-  (ok (equal (lisp-mcp::parse-tool-groups "image") '(:output :repl :debug :inspect :jobs)))
+  (ok (equal (lisp-mcp::parse-tool-groups "image") '(:output :repl :debug :inspect :ui :jobs)))
+  ;; 0.25.0 (#148): the ui group
+  (ok (equal (lisp-mcp::parse-tool-groups "ui") '(:ui)))
   (ok (equal (lisp-mcp::parse-tool-groups " edit , source,edit") '(:source :edit)) "trimmed, catalog order, no duplicates")
   (ok (equal (lisp-mcp::parse-tool-groups "code,jobs") '(:source :edit :output :jobs)))
   (ok (equal (lisp-mcp::parse-tool-groups '(:repl)) '(:repl)))
@@ -78,6 +80,10 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (member "inspect" names :test #'string=))
     (ok (member "job-wait" names :test #'string=))
     (ok (member "output-read" names :test #'string=))
+    ;; 0.25.0 (#148): the ui tools and their resource come with the image preset (+2700 bytes)
+    (ok (member "ui-act" names :test #'string=))
+    (ok (member "lisp-ui://{run}/tree" templates :test #'string=))
+    (ok (search "ui-tree" instructions))
     (ok (null (names-with-prefix names "source-" "edit")) "no static tools")
     (ok (search "repl-spawn" instructions))
     (ok (search "repl://connections" instructions))
@@ -86,7 +92,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     (ok (member "repl://{connection}/debugger" templates :test #'string=))
     (ok (not (member "lisp-source:///{+path}" templates :test #'string=)))
     ;; 0.22.0: 14000 → 14100 (repl-connect adopt, #118)
-    (ok (< bytes 14100) (format nil "image catalog ~D bytes" bytes))))
+    (ok (< bytes 16800) (format nil "image catalog ~D bytes" bytes))))
 
 (deftest each-group-alone
   ;; size budget per group, in bytes of the tools/list response
@@ -97,7 +103,9 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
   (loop for (group budget) in
         ;; 0.22.0: repl 7650 → 7750 (repl-connect adopt, #118)
         '(("source" 2000) ("edit" 1300) ("output" 600) ("repl" 7750)
-          ("debug" 3000) ("inspect" 2400) ("jobs" 1000))
+          ("debug" 3000) ("inspect" 2400) ("jobs" 1000)
+          ;; 0.25.0 (#148): six ui tools
+          ("ui" 2700))
         do (multiple-value-bind (instructions names bytes) (stdio-catalog group)
              (ok names)
              (ok (every (lambda (n) (eq (lisp-mcp::tool-group n)
@@ -110,7 +118,7 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 (deftest whole-catalog-budget
   (multiple-value-bind (instructions names bytes) (stdio-catalog nil)
     ;; 0.10.0: seven edit tools became one
-    (ok (= (length names) 51) (format nil "~D tools" (length names)))
+    (ok (= (length names) 57) (format nil "~D tools" (length names)))
     ;; 0.4.1 sent 36.8 KB for 63 tools; half of that at most.
     ;; 0.8.0: +0.8 KB for the other runtimes (repl-trace, backend / program /
     ;; token / url, `context` next to `package`)
@@ -118,13 +126,13 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
     ;; 0.15.0: +40 for repl-spawn's directory (#71)
     ;; 0.16.0: +80 for repl-eval's thread (repl-protocol 0.8.0)
     ;; 0.22.0: +80 for repl-connect adopt (#118)
-    (ok (<= bytes 17100) (format nil "catalog ~D bytes" bytes))
+    (ok (<= bytes 19800) (format nil "catalog ~D bytes (0.25.0, #148: +2700 for the six ui tools)" bytes))
     ;; 0.7.7: +38 chars to name the sha256 form of expected_hash
     ;; 0.8.0: +150 for the runtimes and `context`
     ;; 0.10.0: 1878 → 2316, the edit op table (out of the tool schemas)
     ;; 0.11.0: 2316 → 2573, patterns and where first/last
     ;; 0.14.0: 2573 → 2616, tools show once a connection can run them
-    (ok (<= (length instructions) 2650) (format nil "instructions ~D chars" (length instructions)))
-    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
+    (ok (<= (length instructions) 2910) (format nil "instructions ~D chars (0.25.0, #148: +260 for UI)" (length instructions)))
+    (dolist (part '("SOURCE" "EDIT" "LIVE" "DEBUG" "INSPECT" "UI" "JOBS" "LONG OUTPUT" "Locator:" "compile=true" "live=true" "sha256:<64 hex>"
                     "python" "context is package" "rename-symbol (symbol, new_name"))
       (ok (search part instructions) part))))

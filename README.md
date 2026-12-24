@@ -217,6 +217,45 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 - **The agent tool source** (`lisp-mcp/agent`) lists the same way: `list-agent-tools` gives the tools `tools/list` would show, at each step; `tool-executable-p` still covers every offered tool.
 - **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
 
+## UI tools (0.25.0, [#148](https://github.com/egao1980/lisp-mcp/issues/148))
+
+The `ui` group drives [ui-protocol](https://github.com/egao1980/ui-protocol) programs running in the connected image: list the runs, read a run's tree, find a control, act on it, wait for a change. They are the MCP side of ui-protocol's agent access (cl-stack `docs/capabilities/ui.md`, "Agent access"). The tools call ui-protocol's exported functions by name in the image; lisp-mcp has no dependency on it.
+
+| Tool | Arguments | Calls | Result |
+|------|-----------|-------|--------|
+| `ui-list` | | `ui-runs` | one line per live run: name, title, backend, state, access; `No live UI runs` |
+| `ui-tree` | `run`, `path` (the root), `depth` | `ui-tree`, `ui-tree-text` | the outline, one node per line: `button "+" [main inc]`. `verbose: true`: the nodes as plists, with `:actions` and all the state |
+| `ui-find` | `run`, `role`, `name` (exact), `contains` (part of the name, any case), `class`, `within` (a path) | `ui-find` | one line per match: the path, then role, name and flags; `No match` |
+| `ui-act` | `run`, `path`, `action`, `value` | `ui-act` | the op count, the `changed` and `closed` paths, then the outline of each changed subtree |
+| `ui-wait` | the `ui-find` criteria, `timeout` (seconds, default 10) | `ui-wait-for` | the matches as `ui-find` prints them; a timeout is a tool error that says `timed out` |
+| `ui-capture` | `run`, `path` | `ui-capture` | the capture (see below) |
+
+- **`run`** is a run's name. It may be left out when the image has one live run. With several, or with a name that is not live, the answer is a tool error that lists the live runs.
+- **A path is a JSON array of keys**, strings or integers, as in `["main","items",2,"remove"]`. `ui-find`, `ui-wait` and `ui-act` print paths in exactly this form, so a line of a result is the `path` of the next call. This is the presentation: two controls with the same role and name differ by path, and acting on a path whose node is gone answers `missing`. The outline prints the same keys in brackets, `[main items 2 remove]`.
+- **`action`** is one of `click`, `change`, `toggle`, `select`, `sort`, `page`, `activate`, `submit`, `choose`, `cancel`, `dismiss`, `close`, `focus`. **`value`** is the action's one value: a string, a number, `true` / `false`, or an array of strings (the file names of `choose`).
+- **`role`** is the role's name (`button`). **`class`** is a class name read in `stack-ui` (`select-input`) or with its package (`my-app:gauge`); nothing is interned.
+- **Not actionable.** `ui-not-actionable` is a tool error (`isError`): the action, the path, the run and the reason word (`missing`, `hidden`, `disabled`, `no-handler`, `denied`, `unsupported`). For `denied` the text ends with what `policy-explain` says about the decision. The server never invokes `use-value` or `skip-action`, and never retries with another access level: the run's policy decides.
+- **Needs approval.** When the run's policy answers `:ask`, `ui-act` signals `ui-action-needs-approval`. The first time, the server invokes `deny`, so nothing happens, and asks the person through MCP elicitation: the `tools/call` result is `input_required` with one input request, id `approve`, method `elicitation/create`, whose params are a JSON object with a `message` naming the caller, the action, the path and the run. The client calls again with `inputResponses`; `{"approve": {"action": "accept"}}` runs the action with the `approve` restart, anything else is a tool error that says `declined`. A session on a protocol version without input requests (`2025-11-25`) cannot be asked: the answer is a tool error that says `needs approval` and that nobody could be asked. An agent cannot approve its own action: `ui-act` has no argument for it.
+- **The caller.** `stack-ui:*ui-agent*` is bound around every call to the MCP client's name (`clientInfo.name` of `initialize`; `lisp-mcp` for a session that never sent one), so ui-protocol's log line and `*ui-event-origin*` handlers name who acted.
+- **A run nobody drives.** A run whose UI thread has ended (a headless run made by one `repl-eval`) cannot answer: the tools say so at once (a tool error naming the UI thread), they do not wait for it.
+- **`ui-capture`** needs a backend with the `:capture` capability; elsewhere it is the `unsupported` tool error. This version returns the printed form of what `backend-capture` gives; image content is a follow-up.
+- **Listed when they can run.** The `ui` tools are listed (`live`) once a connected Lisp image has `ui-protocol` 0.3.0 or newer loaded, and `ui-capture` only while a live run's backend has `:capture`. The server asks the image when the connection is made, after `repl-load-system`, `repl-eval`, `repl-compile` and `repl-run-tests` on it, and on every `ui-list`; a change sends `notifications/tools/list_changed`. Called on an image without ui-protocol, a `ui` tool is a tool error that names `ui-protocol`.
+- **Resource `lisp-ui://{run}/tree`**: the outline of the run's whole tree, in the session's default connection (else in the one connection whose image has a run of that name). Subscribe to be told when it changes: the server watches the run with `ui-watch` while a session is subscribed and sends `notifications/resources/updated` after a commit, whoever caused it (a user, a timer, an agent, this server's `ui-act`). Commits that land together may share one notification. (Not `ui://`, which MCP Apps uses.)
+- **Group.** `--tools ui`; `ui` is part of the `image` and `all` presets, after `inspect`.
+
+```text
+ui-find {"run": "counter", "role": "button", "name": "+"}
+  ["main","inc"]  button "+"
+ui-act {"run": "counter", "path": ["main","inc"], "action": "click"}
+  click ["main","inc"] in counter: 2 ops
+  changed: ["main","count"] ["main","dec"]
+  text "Count: 1" [main count]
+  button "-" [main dec]
+ui-act {"run": "counter", "path": ["main","dec"], "action": "click"}     (a read-only run)
+  Not actionable: click ["main","dec"] in counter: denied
+  Decision: forbid. …
+```
+
 ## Resources and notifications
 
 | URI | Content |
@@ -225,6 +264,7 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 | `repl://{connection}/output` | output the image sent outside eval results; subscribe for updates |
 | `repl://{connection}/debugger` | innermost debugger level, or "Not in the debugger"; subscribe for updates |
 | `repl://connections` | live connections |
+| `lisp-ui://{run}/tree` | outline of a ui-protocol run's tree; subscribe for updates (see [UI tools](#ui-tools-0250-148)) |
 | `lisp-output://{id}` (`/lines/{start}-{end}`, `/grep/{+pattern}`) | stored text of a result that was cut short |
 
 Image output and debugger entries are also sent as log messages (`notifications/message`, logger `repl/<connection>`), but only once the client has set a level with `logging/setLevel`, and then filtered by that level (0.19.2). Without it they reach only the `repl://` resources. Project scans, `repl-load-system`, `repl-run-tests` and whole-file `repl-compile` report progress when the request has a `progressToken`. On stdio, notifications can arrive at any time. Over HTTP they travel in the SSE response of the request that caused them; output outside a request is not delivered there.

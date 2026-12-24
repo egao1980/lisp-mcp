@@ -29,7 +29,10 @@
   :properties (:cl-repo (:ci (:with ("swank" "slynk"
                                      ;; optional runtimes: looked up when repl-spawn asks
                                      "repl-backend-python" "repl-backend-shell"
-                                     "repl-backend-cdp" "repl-backend-powershell"))))
+                                     "repl-backend-cdp" "repl-backend-powershell"
+                                     ;; #148: the ui tools call it by name in the image; the
+                                     ;; tests load its headless backend and gallery there
+                                     "ui-protocol"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -121,7 +124,9 @@
                ;; #117: nothing unasked reaches a client
                (:file "quiet-test")
                ;; #118: the single HTTP server
-               (:file "single-server-test"))
+               (:file "single-server-test")
+               ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
+               (:file "ui-tools-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
