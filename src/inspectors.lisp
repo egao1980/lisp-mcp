@@ -63,7 +63,7 @@
   (let ((handle (bt2:with-lock-held (*inspector-lock*) (gethash id *inspector-handles*))))
     (cond ((null handle) (error 'inspector-gone :id id :reason "is unknown or forgotten"))
           ((not (eq (inspector-handle-connection handle) conn))
-           (error 'bad-argument :message (format nil "Inspector ~A belongs to another connection" id)))
+           (bad-argument "Inspector ~A belongs to another connection" id))
           (t handle))))
 
 (defun open-inspector (conn root)

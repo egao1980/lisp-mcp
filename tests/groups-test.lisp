@@ -29,6 +29,20 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
 (defun names-with-prefix (names &rest prefixes)
   (remove-if-not (lambda (n) (some (lambda (p) (alexandria:starts-with-subseq p n)) prefixes)) names))
 
+;;; #154: a tool is one TOOL-DEFINITION; its slots drive group, job, output and verbose.
+(deftest tool-definitions-carry-their-traits
+  (let ((eval (lisp-mcp::find-tool "repl-eval"))
+        (read (lisp-mcp::find-tool "output-read")))
+    (ok (eq :repl (lisp-mcp::tool-def-group eval)))
+    (ok (= 60 (lisp-mcp::job-tool-p "repl-eval")))
+    (ok (lisp-mcp::verbose-tool-p "repl-eval"))
+    (ok (lisp-mcp::tool-def-unbounded read))
+    (ok (null (lisp-mcp::job-tool-p "output-read")))
+    (ok (equal (mapcar #'lisp-mcp::tool-def-name (lisp-mcp::tool-catalog))
+               (reverse (mapcar #'lisp-mcp::tool-def-name lisp-mcp::*tools*))))
+    (ok (signals (macroexpand-1 '(lisp-mcp::define-tool "x-tool" (args :group :nope) nil ""))))
+    (ok (signals (lisp-mcp::tool-group "no-such-tool") 'lisp-mcp::bad-argument))))
+
 (deftest tool-group-parsing
   (ok (equal (lisp-mcp::parse-tool-groups nil) lisp-mcp::*tool-groups*))
   (ok (equal (lisp-mcp::parse-tool-groups "code") '(:source :edit :output)))
@@ -41,6 +55,21 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
   (ok (signals (lisp-mcp::parse-tool-groups "source,bogus") 'lisp-mcp::bad-argument))
   (ok (signals (lisp-mcp::parse-tool-groups ",") 'lisp-mcp::bad-argument))
   (ok (signals (lisp-mcp::parse-tool-groups '(:nope)) 'lisp-mcp::bad-argument)))
+
+;;; #156: BAD-ARGUMENT carries a format control; ARG-INT refuses trailing junk.
+(deftest bad-argument-and-arg-int
+  (let ((c (handler-case (lisp-mcp::bad-argument "~A must be ~(~A~)" "n" :odd)
+             (lisp-mcp::bad-argument (c) c))))
+    (ok (typep c 'simple-condition))
+    (ok (equal "n must be odd" (princ-to-string c))))
+  (flet ((args (v) (mcp:json-object "n" v)))
+    (ok (eql 12 (lisp-mcp::arg-int (args "12") "n")))
+    (ok (eql 12 (lisp-mcp::arg-int (args " 12 ") "n")))
+    (ok (eql 3 (lisp-mcp::arg-int (args 3.0) "n")))
+    (ok (eql 7 (lisp-mcp::arg-int (args nil) "n" 7)) "absent: the default")
+    (ok (signals (lisp-mcp::arg-int (args "12abc") "n") 'lisp-mcp::bad-argument) "trailing junk")
+    (ok (signals (lisp-mcp::arg-int (args "abc") "n") 'lisp-mcp::bad-argument))
+    (ok (signals (lisp-mcp::arg-int (args 2.5) "n") 'lisp-mcp::bad-argument))))
 
 (deftest code-preset-offers-only-static-tools
   (multiple-value-bind (instructions names bytes templates) (stdio-catalog "code")

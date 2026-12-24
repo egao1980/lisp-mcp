@@ -69,18 +69,18 @@ job tools as an ai-agent-protocol tool source."))
 ;;; Catalog
 
 (defun %entry (name)
-  "lisp-mcp's registry entry (name description schema annotations handler)."
-  (find name lm::*tools* :key #'first :test #'equal))
+  "lisp-mcp's TOOL-DEFINITION of NAME."
+  (lm::find-tool name))
 
 (defun %catalog (state)
   "Tool names of STATE's groups, in lisp-mcp registration order."
-  (loop for entry in (reverse lm::*tools*)
-        for name = (first entry)
-        when (lm::group-on-p (lm::tool-group name) :state state) collect name))
+  (loop for tool in (lm::tool-catalog)
+        when (lm::group-on-p (lm::tool-def-group tool) :state state)
+          collect (lm::tool-def-name tool)))
 
 (defun %observe-kind-p (name)
   "A tool :OBSERVE mode offers: read kind (readOnlyHint) or +OBSERVE-TOOLS+."
-  (or (and (fourth (%entry name)) t)
+  (or (and (lm::tool-def-annotations (%entry name)) t)
       (and (member name +observe-tools+ :test #'string=) t)))
 
 (declaim (ftype function %install-image-hooks)) ; events.lisp
@@ -100,19 +100,14 @@ LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
   (check-type mode (member :full :observe))
   (let ((dir (probe-file (uiop:ensure-directory-pathname root))))
     (unless (and dir (uiop:directory-pathname-p dir))
-      (error 'lm::bad-argument
-             :message (format nil "lisp-tools root ~A is not an existing directory" root)))
+      (lm::bad-argument "lisp-tools root ~A is not an existing directory" root))
     (let* ((state (lm::make-state :root dir :tool-groups groups :tool-list tool-list)) ; unknown group → BAD-ARGUMENT
            (catalog (%catalog state)))
       (unless (or (eq tools :all) (listp tools))
-        (error 'lm::bad-argument
-               :message (format nil "lisp-tools :tools must be :ALL or a list of tool names, not ~S"
-                                tools)))
+        (lm::bad-argument "lisp-tools :tools must be :ALL or a list of tool names, not ~S" tools))
       (dolist (name (if (eq tools :all) '() tools))
         (unless (member name catalog :test #'equal)
-          (error 'lm::bad-argument
-                 :message (format nil "Unknown tool ~S for groups ~{~(~A~)~^, ~}"
-                                  name (lm::state-tool-groups state)))))
+          (lm::bad-argument "Unknown tool ~S for groups ~{~(~A~)~^, ~}" name (lm::state-tool-groups state))))
       ;; repl-spawn starts images through process-protocol, as the MCP server does
       (process-backend-uiop:use-uiop-process-backend)
       (let ((source
@@ -458,9 +453,9 @@ only the offending resources. Runs before the handler."
   "After an :OBSERVE repl-connect: make the new (default) connection, when it
 is a Lisp image, stop being the image's default for unowned debuggers."
   (let* ((state (lisp-tools-state tools))
-         (conn (bt2:with-lock-held ((lm::state-lock state))
-                 (let ((name (lm::state-default-connection state)))
-                   (and name (gethash name (lm::state-connections state)))))))
+         (conn (let ((name (bt2:with-lock-held ((lm::state-lock state))
+                             (lm::state-default-connection state))))
+                 (and name (lm::connection-named name :state state)))))
     (when (and conn (lm::lisp-connection-p conn :state state))
       (handler-case (repl:repl-eval conn +keep-owner-default-form+ :package "CL-USER")
         (error (e) (warn "lisp-tools: could not keep the image owner's default connection: ~A" e))))))
@@ -486,10 +481,7 @@ conditions (wire errors) pass through."
                  :message (format nil "lisp-tools offers no tool ~S" name))))
     (let ((args (%decode-arguments arguments)))
       (%observe-gate tools name args)
-      (let* ((handler (fifth (%entry name)))
-             (wrapped (lm::bounded-handler name (if (lm::job-tool-p name)
-                                                    (lm::job-handler name handler)
-                                                    handler))))
+      (let* ((wrapped (lm::served-handler (%entry name))))
         (handler-case (let ((lm:*state* state)
                             (lm::*server* nil))
                         (prog1 (funcall wrapped args)
@@ -514,9 +506,8 @@ keep running), interrupt running jobs, and refuse later calls. Idempotent.
             (%events tools) '()
             (lm::state-connection-hook state) nil
             (lm::state-job-hook state) nil
-            connections (loop for name being the hash-keys of (lm::state-connections state)
-                                using (hash-value conn)
-                              collect (cons name conn))
+            connections (loop for entry being the hash-values of (lm::state-entries state)
+                              collect (cons (lm::entry-name entry) (lm::entry-connection entry)))
             jobs (remove-if-not #'lm::job-running-p (lm::state-jobs state))))
     ;; One dead wire must not keep the other images alive: a REPL-ERROR on
     ;; one connection is dropped and the rest are still closed.
@@ -553,8 +544,7 @@ the session: a failure signals REPL-PROTOCOL:REPL-ERROR."
               (t (let* ((info (repl:repl-connection-info conn))
                         (language (or (repl:connection-info-language info) :unknown)))
                    (when name
-                     (bt2:with-lock-held ((lm::state-lock lm:*state*))
-                       (setf (gethash name (lm::state-languages lm:*state*)) language)))
+                     (lm::note-connection-language name language))
                    (list :name name
                          :language language
                          :implementation (repl:connection-info-implementation info)
@@ -603,8 +593,8 @@ need none). The others can still be called."
           for entry = (%entry name)
           when (member name visible :test #'string=)
             collect (llm:make-llm-tool :name name
-                                       :description (second entry)
-                                       :parameters (lm::tool-schema name (%copy-schema (third entry)))))))
+                                       :description (lm::tool-def-description entry)
+                                       :parameters (lm::tool-schema name (%copy-schema (lm::tool-def-schema entry)))))))
 
 (defmethod agent:tool-executable-p ((source lisp-tools) name &key context)
   (declare (ignore context))

@@ -22,15 +22,7 @@
 ;;; capabilities. The ui tools need ui-protocol's agent access loaded, and
 ;;; ui-capture a live run whose backend captures. PROBE-UI asks the image and
 ;;; NOTE-IMAGE-FEATURES swaps the facts.
-;;;   (needs-image T F)        tool T needs feature F of the image (*TOOL-IMAGE-NEEDS*)
-;;;   (image-has N F)          the image of connection N has F now
-
-(defparameter *tool-image-needs*
-  '(("ui-list" :ui-protocol) ("ui-tree" :ui-protocol) ("ui-find" :ui-protocol)
-    ("ui-act" :ui-protocol) ("ui-wait" :ui-protocol)
-    ("ui-capture" :ui-protocol :ui-capture))
-  "0.25.0 (#148): (tool feature …), the image features a tool needs: the
-NEEDS-IMAGE facts.")
+;;;   (needs-image T F)        tool T needs feature F of the image (its DEFINE-TOOL :image-needs)
 
 (defparameter *image-feature-words*
   '((:ui-protocol "ui-protocol" "no ui-protocol 0.3.0 or newer loaded")
@@ -61,7 +53,7 @@ needs and for a connection that lacks it.")
 (defun tool-capabilities (name)
   "Capability keywords tool NAME needs on a connection, from its :needs."
   (remove-duplicates
-   (loop for need in (first (gethash name *tool-needs*))
+   (loop for need in (tool-def-needs (find-tool name))
          collect (if (keywordp need)
                      need
                      (or (repl:operation-capability need)
@@ -69,13 +61,14 @@ needs and for a connection that lacks it.")
 
 (defun tool-facts (state)
   "Facts of the tools STATE's groups offer."
-  (loop for (name) in *tools*
-        when (group-on-p (tool-group name) :state state)
+  (loop for tool in (tool-catalog)
+        for name = (tool-def-name tool)
+        when (group-on-p (tool-def-group tool) :state state)
           nconc (list* `(tool ,name)
                        (append (mapcar (lambda (cap) `(needs ,name ,cap)) (tool-capabilities name))
-                               (and (second (gethash name *tool-needs*)) `((lisp-only ,name)))
+                               (and (tool-def-lisp-only tool) `((lisp-only ,name)))
                                (mapcar (lambda (feature) `(needs-image ,name ,feature))
-                                       (rest (assoc name *tool-image-needs* :test #'string=)))))))
+                                       (tool-def-image-needs tool))))))
 
 (defun connection-facts (name conn &key (state *state*))
   "Facts of connection NAME (CONN): its capabilities and language. Asks the
@@ -135,7 +128,7 @@ ones. When that changes the listed tools, the client is told. → true then."
 
 (defun note-image-features (name features &key (state *state*))
   "0.25.0 (#148): the image of connection NAME has FEATURES now (keywords of
-*TOOL-IMAGE-NEEDS*): its IMAGE-HAS facts are replaced. Nothing for a name
+*IMAGE-FEATURE-WORDS*): its IMAGE-HAS facts are replaced. Nothing for a name
 with no facts (it disconnected or died meanwhile). → true when the listed
 tools changed; the client is told then."
   (replace-connection-facts name
@@ -159,9 +152,11 @@ tools changed; the client is told then."
 drop its visibility facts. Once: NIL when NAME is no longer CONN
 (disconnected, replaced) or is already dead. → true when marked."
   (when (bt2:with-lock-held ((state-lock state))
-          (and (eq conn (gethash name (state-connections state)))
-               (not (nth-value 1 (gethash name (state-dead state))))
-               (setf (gethash name (state-dead state)) (or reason "connection closed"))))
+          (let ((entry (gethash name (state-entries state))))
+            (and entry
+                 (eq conn (entry-connection entry))
+                 (not (entry-dead entry))
+                 (setf (entry-dead entry) (or reason "connection closed")))))
     (note-connection name nil :state state)
     (let ((*state* state))
       (notify-log "warning" (format nil "repl/~A" name)
@@ -171,15 +166,13 @@ drop its visibility facts. Once: NIL when NAME is no longer CONN
 (defun connection-dead-reason (name &key (state *state*))
   "Why connection NAME is dead, or NIL while it lives."
   (bt2:with-lock-held ((state-lock state))
-    (values (gethash name (state-dead state)))))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (entry-dead entry))))
 
 (defun note-lost-connections (reason &key (state *state*))
   "Mark dead, for REASON, every connection of STATE that is no longer connected."
   (when state
-    (loop for (name . conn) in (bt2:with-lock-held ((state-lock state))
-                                 (loop for name being the hash-keys of (state-connections state)
-                                         using (hash-value c)
-                                       collect (cons name c)))
+    (loop for (name . conn) in (connections-snapshot :state state)
           unless (ignore-errors (repl:repl-connected-p conn))
             do (connection-died name conn reason :state state))))
 
@@ -188,14 +181,15 @@ drop its visibility facts. Once: NIL when NAME is no longer CONN
   (let ((visible (bt2:with-lock-held ((state-visibility-lock state))
                    (mapcar (lambda (answer) (cdr (assoc '?tool answer)))
                            (logic:query (visibility-program :state state) '(visible ?tool))))))
-    (loop for (name) in (reverse *tools*)
+    (loop for name in (mapcar #'tool-def-name (tool-catalog))
           when (member name visible :test #'string=) collect name)))
 
 (defun hidden-tool-names (&key (state *state*))
   "Names of the tools of STATE's groups it does not list now, in catalog order."
   (let ((visible (visible-tool-names :state state)))
-    (loop for (name) in (reverse *tools*)
-          when (and (group-on-p (tool-group name) :state state)
+    (loop for tool in (tool-catalog)
+          for name = (tool-def-name tool)
+          when (and (group-on-p (tool-def-group tool) :state state)
                     (not (member name visible :test #'string=)))
             collect name)))
 

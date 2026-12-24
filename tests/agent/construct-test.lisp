@@ -4,13 +4,13 @@
 
 (defun catalog-names (groups)
   "lisp-mcp's tool names in its registration order, for GROUPS (keywords)."
-  (loop for entry in (reverse lisp-mcp::*tools*)
-        for name = (first entry)
-        when (member (lisp-mcp::tool-group name) groups) collect name))
+  (loop for tool in (lisp-mcp::tool-catalog)
+        when (member (lisp-mcp::tool-def-group tool) groups)
+          collect (lisp-mcp::tool-def-name tool)))
 
 (defun read-kind-p (name)
   "True when lisp-mcp registered NAME as a read tool (readOnlyHint)."
-  (and (fourth (find name lisp-mcp::*tools* :key #'first :test #'string=)) t))
+  (and (lisp-mcp::tool-def-annotations (lisp-mcp::find-tool name)) t))
 
 (deftest construct-defaults
   (with-tools (tools root) '()
@@ -74,7 +74,7 @@
       (ok (every (lambda (d) (equal "object" (gethash "type" (llm:llm-tool-parameters d)))) descs))
       (let* ((eval (find "repl-eval" descs :key #'llm:llm-tool-name :test #'string=))
              (props (gethash "properties" (llm:llm-tool-parameters eval))))
-        (ok (equal (second (find "repl-eval" lisp-mcp::*tools* :key #'first :test #'string=))
+        (ok (equal (lisp-mcp::tool-def-description (lisp-mcp::find-tool "repl-eval"))
                    (llm:llm-tool-description eval))
             "lisp-mcp's description")
         (ok (gethash "code" props))

@@ -10,14 +10,11 @@
 (defparameter *verbose-factor* 4
   "Verbose calls may return this many times the output limits.")
 
-(defparameter *verbose-tool-prefixes*
-  '("edit" "repl-eval" "repl-compile" "repl-load-system" "repl-run-tests"
-    "debug-" "inspect")
-  "Tools whose output has a terse and a verbose form; they get the verbose
-argument (the others would only pay for it in the tool list).")
-
 (defun verbose-tool-p (name)
-  (some (lambda (p) (alexandria:starts-with-subseq p name)) *verbose-tool-prefixes*))
+  "True when tool NAME has a terse and a verbose form (DEFINE-TOOL :verbose):
+it gets the verbose argument (the others would only pay for it in the tool list)."
+  (alexandria:when-let ((tool (find-tool name)))
+    (tool-def-verbose tool)))
 
 (defvar *max-output-lines* 120
   "Lines a tool result may have before it is cut and stored.")
@@ -27,10 +24,6 @@ argument (the others would only pay for it in the tool list).")
   "Longer lines are cut in returned text; the store keeps them whole.")
 (defvar *output-store-size* 64
   "Stored outputs kept; older ones are dropped.")
-(defparameter *unbounded-tools* '("output-read" "job-status" "job-wait")
-  "Tools whose results are never stored: they page by themselves, or show a
-job result that was bounded when the job finished.")
-
 (defun env-integer (name)
   (let ((v (uiop:getenv name)))
     (and v (parse-integer v :junk-allowed t))))
@@ -83,9 +76,8 @@ LISP_MCP_OUTPUT_STORE_SIZE. Read at server start, not at build time."
 (defun find-output (id &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
     (or (find (string-trim " " id) (state-outputs state) :key #'output-id :test #'string-equal)
-        (error 'bad-argument
-               :message (format nil "No stored output ~S. Kept (newest first, at most ~D): ~:[none~;~:*~{~A~^, ~}~]"
-                                id *output-store-size* (mapcar #'output-id (state-outputs state)))))))
+        (bad-argument "No stored output ~S. Kept (newest first, at most ~D): ~:[none~;~:*~{~A~^, ~}~]"
+                      id *output-store-size* (mapcar #'output-id (state-outputs state))))))
 
 (defun clip-line (line)
   (if (<= (length line) *max-line-chars*)
@@ -148,7 +140,7 @@ naming the stored id and how to read the rest."
 
 (defun bounded-handler (name handler)
   "HANDLER, with string results passed through BOUND-OUTPUT."
-  (if (member name *unbounded-tools* :test #'string=)
+  (if (alexandria:when-let ((tool (find-tool name))) (tool-def-unbounded tool))
       handler
       (lambda (args)
         (let* ((*verbose* (arg-bool args "verbose" *default-verbose*))
@@ -211,7 +203,7 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
   (let* ((lines (output-lines entry))
          (n (length lines))
          (terms (or (grep-terms pattern)
-                    (error 'bad-argument :message "grep needs some text")))
+                    (bad-argument "grep needs some text")))
          (hits (loop for i below n when (line-match (svref lines i) terms) collect i))
          (budget *max-output-chars*)
          (last -1))
@@ -235,7 +227,7 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
                    (return)))))))
 
 (define-tool "output-read"
-    (args :description "Read a stored result (oN) by offset/limit or grep. No id lists them.")
+    (args :description "Read a stored result (oN) by offset/limit or grep. No id lists them." :group :output :unbounded t)
     (input-schema '("id" "string" nil)
                   '("offset" "integer" "Default 1")
                   '("limit" "integer" "Default 100")
@@ -250,43 +242,26 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
               (render-output-grep entry pattern (max 0 (arg-int args "context" 2)))
               (render-output-page entry (arg-int args "offset" 1) (arg-int args "limit" 100)))))))
 
-(defun register-output-resources (server)
-  "lisp-output://{id} (whole text), …/lines/{start}-{end} and …/grep/{+pattern}."
-  (flet ((ids (name value)
-           (declare (ignore name))
-           (complete-prefix (mapcar #'output-id (state-outputs *state*)) value))
-         (var (vars name) (cdr (assoc name vars :test #'string=))))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "lisp-output://{id}" :name "lisp-output" :mime-type "text/plain"
-      :description "Whole text of a tool result that was cut short (id from its note)."
-      :complete #'ids
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text (lambda () (output-text (find-output (var vars "id"))))))))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "lisp-output://{id}/lines/{start}-{end}" :name "lisp-output-lines" :mime-type "text/plain"
-      :description "Lines START to END (1-based, inclusive) of a stored tool result, numbered."
-      :complete #'ids
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text
-                  (lambda ()
-                    (let ((start (parse-integer (var vars "start") :junk-allowed t))
-                          (end (parse-integer (var vars "end") :junk-allowed t)))
-                      (unless (and start end (<= 1 start end))
-                        (error 'bad-argument :message "lines/{start}-{end} needs 1 <= start <= end"))
-                      (render-output-page (find-output (var vars "id")) start (1+ (- end start)))))))))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "lisp-output://{id}/grep/{+pattern}" :name "lisp-output-grep" :mime-type "text/plain"
-      :description "Lines of a stored tool result containing PATTERN (| separates alternatives), with 2 lines of context."
-      :complete #'ids
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text
-                  (lambda () (render-output-grep (find-output (var vars "id")) (var vars "pattern") 2))))))))
+(defun output-ids (name value)
+  "Completion of a stored output id."
+  (declare (ignore name))
+  (complete-prefix (mapcar #'output-id (state-outputs *state*)) value))
+
+(define-resource-template "lisp-output://{id}"
+    (:name "lisp-output" :group :output :complete #'output-ids
+     :description "Whole text of a tool result that was cut short (id from its note).")
+  (output-text (find-output id)))
+
+(define-resource-template "lisp-output://{id}/lines/{start}-{end}"
+    (:name "lisp-output-lines" :group :output :complete #'output-ids
+     :description "Lines START to END (1-based, inclusive) of a stored tool result, numbered.")
+  (let ((start (parse-integer start :junk-allowed t))
+        (end (parse-integer end :junk-allowed t)))
+    (unless (and start end (<= 1 start end))
+      (bad-argument "lines/{start}-{end} needs 1 <= start <= end"))
+    (render-output-page (find-output id) start (1+ (- end start)))))
+
+(define-resource-template "lisp-output://{id}/grep/{+pattern}"
+    (:name "lisp-output-grep" :group :output :complete #'output-ids
+     :description "Lines of a stored tool result containing PATTERN (| separates alternatives), with 2 lines of context.")
+  (render-output-grep (find-output id) pattern 2))

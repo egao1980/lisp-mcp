@@ -67,73 +67,51 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
     (subseq matches 0 (min 100 (length matches)))))
 
 (defun register-resources (server)
-  "Resources of the groups this server offers."
-  (when (group-on-p :source)
-    (register-source-resources server))
-  (when (image-tools-p)
-    (register-image-resources server))
-  ;; 0.25.0 (#148)
-  (when (group-on-p :ui)
-    (register-ui-resources server))
-  (when (group-on-p :jobs)
-    (register-job-resources server))
-  (when (group-on-p :output)
-    (register-output-resources server)))
+  "Resources of the groups this server offers (#159: the templates of
+DEFINE-RESOURCE-TEMPLATE, by group)."
+  (dolist (group *resource-template-groups*)
+    (when (resource-group-on-p group)
+      (loop for (nil template-group make) in *resource-templates*
+            when (eq template-group group)
+              do (mcp:register-resource-template server (funcall make)))
+      (when (eq group :image)
+        (register-image-resources server)))))
 
-(defun register-source-resources (server)
-  (mcp:register-resource-template
-   server
-   (mcp:make-mcp-resource-template
-    "lisp-source:///{+path}" :name "lisp-source" :mime-type "text/plain"
-    :description "Outline of a project file (definitions, lines, structural paths, file hash)."
-    :complete (lambda (name value)
-                (declare (ignore name))
-                (complete-prefix (mapcar #'relative-name (project-files)) value))
-    :handler (lambda (uri vars)
-               (declare (ignore uri))
-               (resource-text (lambda ()
-                                (multiple-value-bind (parsed name)
-                                    (read-project-file (cdr (assoc "path" vars :test #'string=)))
-                                  (render-outline parsed name))))))))
+(define-resource-template "lisp-source:///{+path}"
+    (:name "lisp-source" :group :source
+     :description "Outline of a project file (definitions, lines, structural paths, file hash)."
+     :complete (lambda (name value)
+                 (declare (ignore name))
+                 (complete-prefix (mapcar #'relative-name (project-files)) value)))
+  (multiple-value-bind (parsed name) (read-project-file path)
+    (render-outline parsed name)))
 
-(defun register-job-resources (server)
-  "#117: lisp-job://{id}, a job's status; a subscriber is told when the job ends."
-  (mcp:register-resource-template
-   server
-   (mcp:make-mcp-resource-template
-    "lisp-job://{id}" :name "lisp-job" :mime-type "text/plain"
-    :description "A background job's state, and its result once it is done. Subscribe to be told when it ends."
-    :handler (lambda (uri vars)
-               (declare (ignore uri))
-               (resource-text (lambda ()
-                                (render-job (find-job (cdr (assoc "id" vars :test #'string=))))))))))
+(define-resource-template "lisp-job://{id}"
+    (:name "lisp-job" :group :jobs
+     :description "A background job's state, and its result once it is done. Subscribe to be told when it ends.")
+  ;; #117: a subscriber is told when the job ends
+  (render-job (find-job id)))
+
+(defun connection-names (name value)
+  "Completion of a connection name."
+  (declare (ignore name))
+  (complete-prefix (mapcar #'car (connections-snapshot)) value))
+
+(define-resource-template "repl://{connection}/output"
+    (:name "repl-output" :group :image
+     :description "Output an image wrote outside eval results. Subscribe to be told when it grows."
+     :complete #'connection-names)
+  (repl:repl-output (find-connection connection)))
+
+(define-resource-template "repl://{connection}/debugger"
+    (:name "repl-debugger" :group :image
+     :description "The innermost debugger level of an image, or a note that it is not in the debugger. Subscribe to be told when it changes."
+     :complete #'connection-names)
+  (let ((state (repl:repl-debugger-state (find-connection connection))))
+    (if state (render-debugger state) (format nil "Not in the debugger~%"))))
 
 (defun register-image-resources (server)
-  (flet ((connection-names (name value)
-           (declare (ignore name))
-           (complete-prefix (mapcar #'car (connections-snapshot)) value)))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "repl://{connection}/output" :name "repl-output" :mime-type "text/plain"
-      :description "Output an image wrote outside eval results. Subscribe to be told when it grows."
-      :complete #'connection-names
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text (lambda ()
-                                  (repl:repl-output (find-connection (cdr (assoc "connection" vars :test #'string=)))))))))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "repl://{connection}/debugger" :name "repl-debugger" :mime-type "text/plain"
-      :description "The innermost debugger level of an image, or a note that it is not in the debugger. Subscribe to be told when it changes."
-      :complete #'connection-names
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text (lambda ()
-                                  (let ((state (repl:repl-debugger-state
-                                                (find-connection (cdr (assoc "connection" vars :test #'string=))))))
-                                    (if state (render-debugger state) (format nil "Not in the debugger~%")))))))))
+  "The image group's plain resources (its templates: DEFINE-RESOURCE-TEMPLATE)."
   (mcp:register-resource
    server
    (mcp:make-mcp-resource
@@ -144,8 +122,15 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
                (call-tool-text "repl-list" (mcp:json-object))))))
 
 (defun call-tool-text (name args)
-  (let ((tool (find name *tools* :key #'first :test #'string=)))
-    (funcall (fifth tool) args)))
+  (funcall (tool-def-handler (find-tool name)) args))
+
+(defun served-handler (tool &key (wrap #'identity))
+  "TOOL's handler as a server calls it: a job when it has a job timeout,
+its result bounded unless it is unbounded (#154: both from TOOL's slots).
+WRAP takes the (job) handler and returns the one to bound."
+  (let* ((name (tool-def-name tool))
+         (handler (tool-def-handler tool)))
+    (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler)))))
 
 (defparameter *image-arguments* '("live" "compile" "connection")
   "Arguments of source and edit tools that only matter with a live image.")
@@ -226,18 +211,16 @@ says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
     (setf (mcp:mcp-server-instructions server) (server-instructions)
           (state-server *state*) server
           *server* server)
-    (dolist (tool (reverse *tools*))
-      (destructuring-bind (tool-name description schema annotations handler) tool
-        (when (group-on-p (tool-group tool-name))
+    (dolist (tool (tool-catalog))
+      (let ((tool-name (tool-def-name tool)))
+        (when (group-on-p (tool-def-group tool))
           (mcp:register-tool server
-                             (mcp:make-mcp-tool tool-name :description description
-                                                          :input-schema (tool-schema tool-name schema)
-                                                          :annotations annotations
-                                                          :handler (bounded-handler
-                                                                    tool-name
-                                                                    ;; 0.25.0 (#148): outside the job handler, in the request's thread
-                                                                    (ui-probing-handler
-                                                                     tool-name
-                                                                     (if (job-tool-p tool-name) (job-handler tool-name handler) handler))))))))
+                             (mcp:make-mcp-tool tool-name :description (tool-def-description tool)
+                                                          :input-schema (tool-schema tool-name (tool-def-schema tool))
+                                                          :annotations (tool-def-annotations tool)
+                                                          :handler (served-handler tool
+                                                                                   :wrap (lambda (handler)
+                                                                                           ;; 0.25.0 (#148): outside the job handler, in the request's thread
+                                                                                           (ui-probing-handler tool-name handler))))))))
     (register-resources server)
     server))

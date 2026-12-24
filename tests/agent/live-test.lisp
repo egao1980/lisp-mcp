@@ -43,8 +43,7 @@
 (deftest live-close-kills-spawned-images
   (with-tools (tools root) '()
     (tool tools "repl-spawn")
-    (let ((connections (alexandria:hash-table-values
-                        (lisp-mcp::state-connections (lisp-mcp/agent::lisp-tools-state tools)))))
+    (let ((connections (mapcar #'cdr (lisp-mcp::connections-snapshot :state (lisp-mcp/agent::lisp-tools-state tools)))))
       (ok (= 1 (length connections)))
       (close-lisp-tools tools)
       (ok (notany #'repl:repl-connected-p connections))

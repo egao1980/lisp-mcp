@@ -56,9 +56,14 @@ get the serving thread's values instead.")
                      (resource-exhausted-tool c) (resource-exhausted-cause c))))
   (:documentation "#82: a tool exhausted the stack or the heap (a STORAGE-CONDITION, which is no ERROR)."))
 
-(define-condition bad-argument (lisp-mcp-error)
-  ((message :initarg :message :reader bad-argument-message))
-  (:report (lambda (c s) (write-string (bad-argument-message c) s))))
+(define-condition bad-argument (lisp-mcp-error simple-condition) ()
+  (:report (lambda (c s)
+             (apply #'format s (simple-condition-format-control c) (simple-condition-format-arguments c))))
+  (:documentation "A tool argument is missing, malformed or names nothing: the message says which."))
+
+(defun bad-argument (control &rest arguments)
+  "#156: signal BAD-ARGUMENT, its message (FORMAT CONTROL ARGUMENTS)."
+  (error 'bad-argument :format-control control :format-arguments arguments))
 
 (define-condition backend-missing (lisp-mcp-error)
   ((runtime :initarg :runtime :reader backend-missing-runtime)
@@ -120,21 +125,48 @@ image arguments of source and edit tools come with them.")
     ("image" :repl :debug :inspect :ui :jobs :output))
   "Names for common --tools selections.")
 
+(defstruct (tool-definition (:conc-name tool-def-))
+  "#154: one tool, as DEFINE-TOOL made it."
+  (name "" :type string)
+  (description "" :type string)
+  schema                                ; JSON object
+  annotations                           ; JSON object or NIL
+  handler                               ; (lambda (args)) → text
+  (group nil :type keyword)             ; its tool group (*TOOL-GROUPS*)
+  ;; 0.14.0 (#43): repl-protocol functions (or capability keywords) it calls
+  ;; on a connection, and whether only a Common Lisp image can run it; 0.25.0
+  ;; (#148): the image features it needs (*IMAGE-FEATURE-WORDS*). Facts of
+  ;; the tool visibility program (visibility.lisp)
+  (needs '() :type list)
+  (lisp-only nil)
+  (image-needs '() :type list)
+  ;; seconds before a call continues as a job (jobs.lisp), or NIL: never one
+  (job-timeout nil :type (or null (integer 1)))
+  ;; T: results are never cut and stored (output.lisp)
+  (unbounded nil)
+  ;; T: has a terse and a verbose form, and gets the verbose argument
+  (verbose nil))
+
+(defvar *tools* '() "TOOL-DEFINITIONs, newest first (TOOL-CATALOG gives them in order).")
+
+(defun find-tool (name)
+  "The TOOL-DEFINITION named NAME, or NIL."
+  (find name *tools* :key #'tool-def-name :test #'string=))
+
+(defun tool-catalog ()
+  "Every TOOL-DEFINITION, in the order they were defined."
+  (reverse *tools*))
+
 (defun tool-group (name)
-  "Group of tool NAME, from its prefix (the edit group's one tool is edit)."
-  (loop for (prefix . group) in '(("source-" . :source) ("edit" . :edit) ("output-" . :output)
-                                  ("repl-" . :repl) ("debug-" . :debug) ("inspect" . :inspect)
-                                  ("ui-" . :ui) ("job-" . :jobs))
-        when (alexandria:starts-with-subseq prefix name) return group
-        finally (error "Tool ~A has no group prefix" name)))
+  "Group of tool NAME (its DEFINE-TOOL :group)."
+  (tool-def-group (or (find-tool name) (bad-argument "No tool named ~S" name))))
 
 (defun parse-tool-groups (spec)
   "Groups selected by SPEC: NIL (all), a list of group keywords, or a comma
 list of group and preset names (\"code\", \"image\", \"all\", \"source,edit\")."
   (flet ((unknown (what)
-           (error 'bad-argument
-                  :message (format nil "Unknown tool group ~S; use ~{~(~A~)~^, ~} or ~{~A~^, ~}"
-                                   what *tool-groups* (mapcar #'first *tool-presets*)))))
+           (bad-argument "Unknown tool group ~S; use ~{~(~A~)~^, ~} or ~{~A~^, ~}"
+                         what *tool-groups* (mapcar #'first *tool-presets*))))
     (let ((groups
             (cond ((null spec) *tool-groups*)
                   ((listp spec)
@@ -175,8 +207,7 @@ server), and gives a running subagent no tool that list_changed adds.")
                     ((symbolp spec) spec)
                     (t (find (string-trim " " spec) *tool-list-modes* :test #'string-equal)))))
     (or (find mode *tool-list-modes*)
-        (error 'bad-argument
-               :message (format nil "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*)))))
+        (bad-argument "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*))))
 
 (defclass lisp-mcp-state ()
   ((root :initarg :root :accessor state-base-root
@@ -231,15 +262,22 @@ they get log messages: a client that did not ask prints them in its console.")
 ;;; one of the request's session (MCP:*MCP-SESSION*). Stdio, an agent tool
 ;;; source and clients that send no session id have the default space (key NIL).
 
+(defstruct (connection-entry (:conc-name entry-))
+  "#155: one connection of a session space and what is kept about it."
+  (name "" :type string)
+  connection
+  (language nil)                        ; asked once (CONNECTION-LANGUAGE)
+  (traced '())                           ; :trace entries since its last result, newest first
+  (dead nil))                           ; why the image ended it, or NIL while it lives
+
 (defstruct (session-space (:conc-name space-) (:constructor make-session-space (key label)))
   (key nil :read-only t)
   (label "default" :read-only t)
-  (connections (make-hash-table :test #'equal))
+  ;; #155: name → CONNECTION-ENTRY
+  (entries (make-hash-table :test #'equal))
   (default nil)
   (channels (make-hash-table :test #'equal))
-  (languages (make-hash-table :test #'equal))
-  (traces (make-hash-table :test #'equal))
-  (dead (make-hash-table :test #'equal))
+  ;; name → visibility facts; the visibility program's, under its own lock
   (connection-facts (make-hash-table :test #'equal))
   (visibility nil)
   (root nil)
@@ -297,21 +335,18 @@ space seen, and records the root it asked for."
   "Every connection of every session space of STATE."
   (loop for space in (all-spaces state)
         append (bt2:with-lock-held ((state-lock state))
-                 (loop for c being the hash-values of (space-connections space) collect c))))
+                 (loop for e being the hash-values of (space-entries space)
+                       collect (entry-connection e)))))
 
-(defun state-connections (state) (space-connections (current-space state)))
+(defun state-entries (state)
+  "#155: name → CONNECTION-ENTRY of the current space. Use with the state lock held."
+  (space-entries (current-space state)))
 
 (defun state-default-connection (state) (space-default (current-space state)))
 
 (defun (setf state-default-connection) (name state) (setf (space-default (current-space state)) name))
 
 (defun state-channels (state) (space-channels (current-space state)))
-
-(defun state-languages (state) (space-languages (current-space state)))
-
-(defun state-traces (state) (space-traces (current-space state)))
-
-(defun state-dead (state) (space-dead (current-space state)))
 
 (defun state-connection-facts (state) (space-connection-facts (current-space state)))
 
@@ -340,8 +375,7 @@ Signals BAD-ARGUMENT for an empty list or a root that is not an existing directo
                       (true (and dir (ignore-errors (truename dir)))))
                  (if true
                      (uiop:ensure-directory-pathname true)
-                     (error 'bad-argument
-                            :message (format nil "Root ~A is not an existing directory" r)))))
+                     (bad-argument "Root ~A is not an existing directory" r))))
              roots)
      :test #'uiop:pathname-equal :from-end t)))
 
@@ -359,6 +393,53 @@ is the default root; a Lisp-Mcp-Root must lie inside one of them."
 (defun image-tools-p (&key (state *state*))
   "True when any live image group is on."
   (and (intersection *image-groups* (state-tool-groups state)) t))
+
+;;; #159: resource templates, one form each, registered by group.
+
+(defvar *resource-templates* '()
+  "#159: (name group function) of each DEFINE-RESOURCE-TEMPLATE, in order of
+definition; FUNCTION makes the template.")
+
+(defparameter *resource-template-groups* '(:source :image :ui :jobs :output)
+  "#159: the order REGISTER-RESOURCES offers the groups' templates in.")
+
+(defun uri-template-variables (uri)
+  "Names of the {var} and {+var} variables of URI template URI, in order."
+  (loop with start = 0
+        for open = (position #\{ uri :start start)
+        while open
+        collect (let ((close (position #\} uri :start open)))
+                  (setf start close)
+                  (string-left-trim "+" (subseq uri (1+ open) close)))))
+
+(defmacro define-resource-template (uri (&key name group description complete) &body body)
+  "#159: the resource template URI, a text/plain resource of GROUP (one of
+*RESOURCE-TEMPLATE-GROUPS*). BODY runs with each URI variable bound (as a
+symbol of its name) to its value and gives the text; this server's errors
+become MCP errors. COMPLETE, a function (name value), completes a variable."
+  (let ((vars (gensym "VARS"))
+        (bindings (mapcar (lambda (v) (intern (string-upcase v))) (uri-template-variables uri))))
+    `(progn
+       (setf *resource-templates*
+             (append (remove ,name *resource-templates* :key #'first :test #'string=)
+                     (list (list ,name ,group
+                                 (lambda ()
+                                   (mcp:make-mcp-resource-template
+                                    ,uri :name ,name :mime-type "text/plain" :description ,description
+                                    ,@(when complete `(:complete ,complete))
+                                    :handler (lambda (uri ,vars)
+                                               (declare (ignore uri))
+                                               (resource-text
+                                                (lambda ()
+                                                  (let ,(loop for symbol in bindings
+                                                              for v in (uri-template-variables uri)
+                                                              collect `(,symbol (cdr (assoc ,v ,vars :test #'string=))))
+                                                    ,@body))))))))))
+       ,name)))
+
+(defun resource-group-on-p (group &key (state *state*))
+  "True when this server offers GROUP's resources: :IMAGE with an image tool group."
+  (if (eq group :image) (image-tools-p :state state) (group-on-p group :state state)))
 
 (defun resolve-project-path (path &key (state *state*) (must-exist t))
   "Absolute pathname for PATH (relative to the root, or absolute inside it).
@@ -380,7 +461,7 @@ symlink cannot point outside the root."
         (cond (true
                (unless (inside-p true) (error 'path-outside-root :path path :root root-name))
                true)
-              (must-exist (error 'bad-argument :message (format nil "No such file: ~A" path)))
+              (must-exist (bad-argument "No such file: ~A" path))
               (t full))))))
 
 (defun relative-name (pathname &key (state *state*))
@@ -413,7 +494,7 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
 → CONN, and the name."
   (let ((name (bt2:with-lock-held ((state-lock state))
                 (let ((name (or name (fresh-connection-name-locked prefix state))))
-                  (setf (gethash name (state-connections state)) conn
+                  (setf (gethash name (state-entries state)) (make-connection-entry :name name :connection conn)
                         (state-default-connection state) name)
                   name))))
     (watch-connection name conn)
@@ -422,19 +503,17 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
 
 (defun remove-connection (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
-    (let ((conn (gethash name (state-connections state))))
+    (let ((conn (alexandria:when-let ((entry (gethash name (state-entries state))))
+                  (entry-connection entry))))
       ;; channels die with their connection
       (loop for channel-name in (loop for k being the hash-keys of (state-channels state)
                                         using (hash-value ch)
                                       when (eq (repl:repl-channel-connection ch) conn) collect k)
             do (remhash channel-name (state-channels state))))
-    (remhash name (state-connections state))
-    (remhash name (state-languages state))
-    (remhash name (state-traces state))
-    (remhash name (state-dead state))
+    (remhash name (state-entries state))
     (when (equal (state-default-connection state) name)
       (setf (state-default-connection state)
-            (loop for k being the hash-keys of (state-connections state) return k))))
+            (loop for k being the hash-keys of (state-entries state) return k))))
   (note-connection name nil :state state))
 
 (defun space-live-p (space &key (state *state*))
@@ -453,7 +532,7 @@ session timeout."
     (loop for space in (all-spaces state)
           when (and (not (eq space mine))
                     (bt2:with-lock-held ((state-lock state))
-                      (nth-value 1 (gethash name (space-connections space)))))
+                      (nth-value 1 (gethash name (space-entries space)))))
             collect (space-label space))))
 
 (defun other-session-images (&key (state *state*))
@@ -467,56 +546,52 @@ session spaces, by session then name."
                          (idle (- now (space-last-seen space))))
                      (mapcar (lambda (name) (list name (space-label space) live idle))
                              (sort (bt2:with-lock-held ((state-lock state))
-                                     (alexandria:hash-table-keys (space-connections space)))
+                                     (alexandria:hash-table-keys (space-entries space)))
                                    #'string<))))))
 
 (defun adopt-connection (name &key from new-name (state *state*))
   "#118: move connection NAME of another session space (the one labelled FROM,
 when several have it) into the current one, as NEW-NAME (default NAME), now
-its default. Its channels, dead mark, language and trace entries move with it;
-its events go to this session from now on. → the connection, its name here and
-the label of the session it came from."
+its default. Its entry (dead mark, language, trace entries) and channels move
+with it; its events go to this session from now on. → the connection, its name
+here and the label of the session it came from."
   (let* ((mine (current-space state))
          (target (or new-name name))
          (candidates (loop for space in (all-spaces state)
                            when (and (not (eq space mine))
                                      (or (null from) (string-equal from (space-label space)))
                                      (bt2:with-lock-held ((state-lock state))
-                                       (nth-value 1 (gethash name (space-connections space)))))
+                                       (nth-value 1 (gethash name (space-entries space)))))
                              collect space)))
     (cond ((null candidates)
-           (error 'bad-argument
-                  :message (format nil "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from)))
+           (bad-argument "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from))
           ((rest candidates)
-           (error 'bad-argument
-                  :message (format nil "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name))))
+           (bad-argument "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name)))
     (let* ((from-space (first candidates))
-           (conn (bt2:with-lock-held ((state-lock state))
-                   (when (nth-value 1 (gethash target (space-connections mine)))
-                     (error 'bad-argument
-                            :message (format nil "This session already has a connection named ~S: pass name to adopt it under another" target)))
-                   (let ((conn (gethash name (space-connections from-space))))
-                     (flet ((move (table-of)
-                              (multiple-value-bind (value found) (gethash name (funcall table-of from-space))
-                                (when found
-                                  (setf (gethash target (funcall table-of mine)) value)
-                                  (remhash name (funcall table-of from-space))))))
-                       (move #'space-connections) (move #'space-dead) (move #'space-languages) (move #'space-traces))
-                     (loop for (channel-name . channel) in (loop for k being the hash-keys of (space-channels from-space)
-                                                                   using (hash-value ch)
-                                                                 when (eq (repl:repl-channel-connection ch) conn)
-                                                                   collect (cons k ch))
-                           do (remhash channel-name (space-channels from-space))
-                              (setf (gethash channel-name (space-channels mine)) channel))
-                     (when (equal (space-default from-space) name)
-                       (setf (space-default from-space)
-                             (loop for k being the hash-keys of (space-connections from-space) return k)))
-                     (setf (space-default mine) target)
-                     conn))))
+           (entry (bt2:with-lock-held ((state-lock state))
+                    (when (nth-value 1 (gethash target (space-entries mine)))
+                      (bad-argument "This session already has a connection named ~S: pass name to adopt it under another" target))
+                    (let* ((entry (gethash name (space-entries from-space)))
+                           (conn (entry-connection entry)))
+                      (remhash name (space-entries from-space))
+                      (setf (entry-name entry) target
+                            (gethash target (space-entries mine)) entry)
+                      (loop for (channel-name . channel) in (loop for k being the hash-keys of (space-channels from-space)
+                                                                    using (hash-value ch)
+                                                                  when (eq (repl:repl-channel-connection ch) conn)
+                                                                    collect (cons k ch))
+                            do (remhash channel-name (space-channels from-space))
+                               (setf (gethash channel-name (space-channels mine)) channel))
+                      (when (equal (space-default from-space) name)
+                        (setf (space-default from-space)
+                              (loop for k being the hash-keys of (space-entries from-space) return k)))
+                      (setf (space-default mine) target)
+                      entry)))
+           (conn (entry-connection entry)))
       (let ((*space* from-space)) (note-connection name nil :state state))
       (let ((*space* mine))
         (watch-connection target conn)
-        (unless (bt2:with-lock-held ((state-lock state)) (nth-value 1 (gethash target (space-dead mine))))
+        (unless (entry-dead entry)
           (note-connection target conn :state state)))
       (values conn target (space-label from-space)))))
 
@@ -525,31 +600,49 @@ the label of the session it came from."
   (multiple-value-bind (conn name)
       (bt2:with-lock-held ((state-lock state))
         (let ((name (or name (state-default-connection state))))
-          (values (and name (gethash name (state-connections state))) name)))
+          (values (and name (alexandria:when-let ((entry (gethash name (state-entries state))))
+                              (entry-connection entry))) name)))
     (cond (conn)
           ((null name) (error 'no-connection))
           (t (error 'unknown-connection :name name
                                         :elsewhere (sessions-with-connection name :state state))))))
 
+(defun connection-entry-of (conn state)
+  "#155: CONN's entry in the current space, or NIL. Call with the state lock held."
+  (loop for entry being the hash-values of (state-entries state)
+        when (eq (entry-connection entry) conn) return entry))
+
 (defun registered-name (conn &key (state *state*))
   "The name CONN is registered under, or NIL."
   (bt2:with-lock-held ((state-lock state))
-    (loop for name being the hash-keys of (state-connections state) using (hash-value c)
-          when (eq c conn) return name)))
+    (alexandria:when-let ((entry (connection-entry-of conn state)))
+      (entry-name entry))))
+
+(defun connection-named (name &key (state *state*))
+  "Connection NAME of the current session space, or NIL."
+  (bt2:with-lock-held ((state-lock state))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (entry-connection entry))))
+
+(defun note-connection-language (name language &key (state *state*))
+  "Keep LANGUAGE as connection NAME's (CONNECTION-LANGUAGE asks no more)."
+  (bt2:with-lock-held ((state-lock state))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (setf (entry-language entry) language))))
 
 (defun connection-language (conn &key (state *state*))
   "Language keyword of CONN's runtime (:COMMON-LISP, :PYTHON, :JAVASCRIPT,
 :SHELL, :POWERSHELL), :UNKNOWN when it does not say. Asked once per
 registered connection."
-  (let ((name (registered-name conn :state state)))
-    (or (and name (bt2:with-lock-held ((state-lock state))
-                    (gethash name (state-languages state))))
-        (let ((language (or (repl:connection-info-language (repl:repl-connection-info conn))
-                            :unknown)))
-          (when name
-            (bt2:with-lock-held ((state-lock state))
-              (setf (gethash name (state-languages state)) language)))
-          language))))
+  (or (bt2:with-lock-held ((state-lock state))
+        (alexandria:when-let ((entry (connection-entry-of conn state)))
+          (entry-language entry)))
+      (let ((language (or (repl:connection-info-language (repl:repl-connection-info conn))
+                          :unknown)))
+        (bt2:with-lock-held ((state-lock state))
+          (alexandria:when-let ((entry (connection-entry-of conn state)))
+            (setf (entry-language entry) language)))
+        language)))
 
 (defun lisp-connection-p (conn &key (state *state*))
   "True when CONN is a Common Lisp image: Lisp forms, packages and ASDF apply."
@@ -558,9 +651,8 @@ registered connection."
 (defun require-lisp-connection (conn tool what)
   "Signal BAD-ARGUMENT unless CONN is a Lisp image: TOOL does WHAT, which is Lisp only."
   (unless (lisp-connection-p conn)
-    (error 'bad-argument
-           :message (format nil "~A ~A, which needs a Common Lisp image; ~:[this connection~;~:*~A~] is a ~(~A~) session."
-                            tool what (registered-name conn) (connection-language conn)))))
+    (bad-argument "~A ~A, which needs a Common Lisp image; ~:[this connection~;~:*~A~] is a ~(~A~) session."
+                  tool what (registered-name conn) (connection-language conn))))
 
 ;;; Trace entries (:trace events) wait here for the next result of their connection.
 
@@ -569,22 +661,24 @@ registered connection."
 
 (defun note-trace (name entry &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
-    (let ((entries (cons entry (gethash name (state-traces state)))))
-      (setf (gethash name (state-traces state))
-            (if (> (length entries) *trace-entries-kept*)
-                (subseq entries 0 *trace-entries-kept*)
-                entries)))))
+    (alexandria:when-let ((connection (gethash name (state-entries state))))
+      (let ((entries (cons entry (entry-traced connection))))
+        (setf (entry-traced connection)
+              (if (> (length entries) *trace-entries-kept*)
+                  (subseq entries 0 *trace-entries-kept*)
+                  entries))))))
 
 (defun take-trace (name &key (state *state*))
   "Trace entries of connection NAME since the last call, oldest first."
   (bt2:with-lock-held ((state-lock state))
-    (prog1 (reverse (gethash name (state-traces state)))
-      (remhash name (state-traces state)))))
+    (alexandria:when-let ((connection (gethash name (state-entries state))))
+      (prog1 (reverse (entry-traced connection))
+        (setf (entry-traced connection) '())))))
 
 (defun find-channel (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
     (or (gethash name (state-channels state))
-        (error 'bad-argument :message (format nil "No channel named ~S; use repl-channel-open" name)))))
+        (bad-argument "No channel named ~S; use repl-channel-open" name))))
 
 (defun add-channel (name channel &key (state *state*))
   "Register CHANNEL as NAME, or with NAME NIL as a fresh channel-N name picked
@@ -600,14 +694,14 @@ under the same lock (#90). → the name."
   "A PREFIX-N name no connection of STATE has. Call with the state lock held."
   (loop for i from 1
         for name = (format nil "~A-~D" prefix i)
-        unless (gethash name (state-connections state)) return name))
+        unless (gethash name (state-entries state)) return name))
 
 (defun connections-snapshot (&key (state *state*))
   "#90: ((name . connection) …) sorted by name, and the default name, read under
 the state lock: callers then talk to the images without holding it."
   (bt2:with-lock-held ((state-lock state))
-    (values (sort (loop for name being the hash-keys of (state-connections state) using (hash-value c)
-                        collect (cons name c))
+    (values (sort (loop for entry being the hash-values of (state-entries state)
+                        collect (cons (entry-name entry) (entry-connection entry)))
                   #'string< :key #'car)
             (state-default-connection state))))
 

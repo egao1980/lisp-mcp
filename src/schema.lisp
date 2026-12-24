@@ -62,13 +62,16 @@ spelling; absent or null gives DEFAULT."
           (t t))))
 
 (defun arg-int (args name &optional default)
+  "NAME's integer value in ARGS: an integer, an integral number or a string
+that is one integer (#156: \"12abc\" is refused), else DEFAULT when absent."
   (let ((v (arg args name)))
     (cond ((null v) default)
           ((integerp v) v)
           ((and (realp v) (= v (round v))) (round v))
-          ((stringp v) (or (parse-integer v :junk-allowed t)
-                           (error 'bad-argument :message (format nil "~A must be an integer" name))))
-          (t (error 'bad-argument :message (format nil "~A must be an integer" name))))))
+          ((and (stringp v)
+                (multiple-value-bind (n end) (parse-integer v :junk-allowed t)
+                  (and n (= end (length (string-right-trim " " v))) n))))
+          (t (bad-argument "~A must be an integer" name)))))
 
 (defun arg-string (args name &optional default)
   (let ((v (arg args name)))
@@ -78,7 +81,7 @@ spelling; absent or null gives DEFAULT."
 
 (defun require-arg (args name)
   (or (arg-string args name)
-      (error 'bad-argument :message (format nil "Missing required argument ~A" name))))
+      (bad-argument "Missing required argument ~A" name)))
 
 ;;; Locators
 
@@ -104,5 +107,5 @@ and \"defun foo\"  path:3 give the pattern or the quoted locator."
           (return-from parse-locator (parse-locator (subseq s 1 close))))))
     (handler-case (src:string-locator s)
       (src:bad-selector (e)
-        (error 'bad-argument :message (format nil "~A~%" e))))))
+        (bad-argument "~A~%" e)))))
 

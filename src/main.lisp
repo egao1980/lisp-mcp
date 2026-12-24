@@ -6,7 +6,7 @@
         while args
         do (let ((a (pop args)))
              (unless (and (> (length a) 2) (string= "--" a :end2 2))
-               (error 'bad-argument :message (format nil "Unexpected argument ~A" a)))
+               (bad-argument "Unexpected argument ~A" a))
              (let ((key (intern (string-upcase (subseq a 2)) :keyword)))
                (push key out)
                (push (if (and args (not (string= "--" (first args) :end2 (min 2 (length (first args))))))
@@ -57,10 +57,9 @@ else LISP_MCP_TOKEN; NIL with --no-token. Signals BAD-ARGUMENT when there is non
          (let ((line (with-open-file (in (getf opts :token-file)) (read-line in nil ""))))
            (if (plusp (length (string-trim " " line)))
                (string-trim '(#\Space #\Tab #\Return) line)
-               (error 'bad-argument :message (format nil "~A is empty" (getf opts :token-file))))))
+               (bad-argument "~A is empty" (getf opts :token-file)))))
         ((plusp (length (or (uiop:getenv "LISP_MCP_TOKEN") ""))) (uiop:getenv "LISP_MCP_TOKEN"))
-        (t (error 'bad-argument
-                  :message "--transport http needs a token: --token-file FILE (0600), LISP_MCP_TOKEN, or --no-token"))))
+        (t (bad-argument "--transport http needs a token: --token-file FILE (0600), LISP_MCP_TOKEN, or --no-token"))))
 
 (defun cli-roots (opts)
   "#127: every --root of OPTS (a PARSE-CLI plist) in order, else MCP_PROJECT_ROOT,
@@ -69,7 +68,7 @@ else the current directory. The first is the default root."
             when (eq key :root)
               collect (if (stringp value)
                           value
-                          (error 'bad-argument :message "--root needs a directory")))
+                          (bad-argument "--root needs a directory")))
       (list (or (uiop:getenv "MCP_PROJECT_ROOT") (uiop:getcwd)))))
 
 (defun http-endpoints (server root tools opts)
