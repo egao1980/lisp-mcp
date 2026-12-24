@@ -108,6 +108,21 @@
              (ok (search "compile ok" text) text)))
       (call "repl-disconnect"))))
 
+;;; #163: the same through an incompatible defstruct redefinition (CONTINUE).
+(deftest restart-after-defstruct-redefinition
+  (with-project (root)
+    (write-project-file root "demo.lisp" (format nil "(in-package #:cl-user)~%(defstruct repro163 a)~%"))
+    (call "repl-spawn")
+    (unwind-protect
+         (progn
+           (ok (search "ok" (call "repl-compile" "path" "demo.lisp" "locator" "defstruct repro163")))
+           (write-project-file root "demo.lisp" (format nil "(in-package #:cl-user)~%(defstruct repro163 a b)~%"))
+           (ok (search "DEBUGGER level 1" (call "repl-compile" "path" "demo.lisp" "locator" "defstruct repro163")))
+           (multiple-value-bind (text error) (call "debug-invoke-restart" "restart" 0)
+             (ok (not error) text)
+             (ok (not (search "no applicable method" text :test #'char-equal)) text)))
+      (call "repl-disconnect"))))
+
 ;;; #88: a whole-file compile leaves no fasl next to the source.
 (deftest whole-file-compile-leaves-no-fasl-beside-the-source
   (with-project (root)
