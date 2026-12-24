@@ -234,15 +234,22 @@ they get log messages: a client that did not ask prints them in its console.")
 ;;; one of the request's session (MCP:*MCP-SESSION*). Stdio, an agent tool
 ;;; source and clients that send no session id have the default space (key NIL).
 
+(defstruct (connection-entry (:conc-name entry-))
+  "#155: one connection of a session space and what is kept about it."
+  (name "" :type string)
+  connection
+  (language nil)                        ; asked once (CONNECTION-LANGUAGE)
+  (traced '())                           ; :trace entries since its last result, newest first
+  (dead nil))                           ; why the image ended it, or NIL while it lives
+
 (defstruct (session-space (:conc-name space-) (:constructor make-session-space (key label)))
   (key nil :read-only t)
   (label "default" :read-only t)
-  (connections (make-hash-table :test #'equal))
+  ;; #155: name → CONNECTION-ENTRY
+  (entries (make-hash-table :test #'equal))
   (default nil)
   (channels (make-hash-table :test #'equal))
-  (languages (make-hash-table :test #'equal))
-  (traces (make-hash-table :test #'equal))
-  (dead (make-hash-table :test #'equal))
+  ;; name → visibility facts; the visibility program's, under its own lock
   (connection-facts (make-hash-table :test #'equal))
   (visibility nil)
   (root nil)
@@ -300,21 +307,18 @@ space seen, and records the root it asked for."
   "Every connection of every session space of STATE."
   (loop for space in (all-spaces state)
         append (bt2:with-lock-held ((state-lock state))
-                 (loop for c being the hash-values of (space-connections space) collect c))))
+                 (loop for e being the hash-values of (space-entries space)
+                       collect (entry-connection e)))))
 
-(defun state-connections (state) (space-connections (current-space state)))
+(defun state-entries (state)
+  "#155: name → CONNECTION-ENTRY of the current space. Use with the state lock held."
+  (space-entries (current-space state)))
 
 (defun state-default-connection (state) (space-default (current-space state)))
 
 (defun (setf state-default-connection) (name state) (setf (space-default (current-space state)) name))
 
 (defun state-channels (state) (space-channels (current-space state)))
-
-(defun state-languages (state) (space-languages (current-space state)))
-
-(defun state-traces (state) (space-traces (current-space state)))
-
-(defun state-dead (state) (space-dead (current-space state)))
 
 (defun state-connection-facts (state) (space-connection-facts (current-space state)))
 
@@ -462,7 +466,7 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
 → CONN, and the name."
   (let ((name (bt2:with-lock-held ((state-lock state))
                 (let ((name (or name (fresh-connection-name-locked prefix state))))
-                  (setf (gethash name (state-connections state)) conn
+                  (setf (gethash name (state-entries state)) (make-connection-entry :name name :connection conn)
                         (state-default-connection state) name)
                   name))))
     (watch-connection name conn)
@@ -471,19 +475,17 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
 
 (defun remove-connection (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
-    (let ((conn (gethash name (state-connections state))))
+    (let ((conn (alexandria:when-let ((entry (gethash name (state-entries state))))
+                  (entry-connection entry))))
       ;; channels die with their connection
       (loop for channel-name in (loop for k being the hash-keys of (state-channels state)
                                         using (hash-value ch)
                                       when (eq (repl:repl-channel-connection ch) conn) collect k)
             do (remhash channel-name (state-channels state))))
-    (remhash name (state-connections state))
-    (remhash name (state-languages state))
-    (remhash name (state-traces state))
-    (remhash name (state-dead state))
+    (remhash name (state-entries state))
     (when (equal (state-default-connection state) name)
       (setf (state-default-connection state)
-            (loop for k being the hash-keys of (state-connections state) return k))))
+            (loop for k being the hash-keys of (state-entries state) return k))))
   (note-connection name nil :state state))
 
 (defun space-live-p (space &key (state *state*))
@@ -502,7 +504,7 @@ session timeout."
     (loop for space in (all-spaces state)
           when (and (not (eq space mine))
                     (bt2:with-lock-held ((state-lock state))
-                      (nth-value 1 (gethash name (space-connections space)))))
+                      (nth-value 1 (gethash name (space-entries space)))))
             collect (space-label space))))
 
 (defun other-session-images (&key (state *state*))
@@ -516,53 +518,52 @@ session spaces, by session then name."
                          (idle (- now (space-last-seen space))))
                      (mapcar (lambda (name) (list name (space-label space) live idle))
                              (sort (bt2:with-lock-held ((state-lock state))
-                                     (alexandria:hash-table-keys (space-connections space)))
+                                     (alexandria:hash-table-keys (space-entries space)))
                                    #'string<))))))
 
 (defun adopt-connection (name &key from new-name (state *state*))
   "#118: move connection NAME of another session space (the one labelled FROM,
 when several have it) into the current one, as NEW-NAME (default NAME), now
-its default. Its channels, dead mark, language and trace entries move with it;
-its events go to this session from now on. → the connection, its name here and
-the label of the session it came from."
+its default. Its entry (dead mark, language, trace entries) and channels move
+with it; its events go to this session from now on. → the connection, its name
+here and the label of the session it came from."
   (let* ((mine (current-space state))
          (target (or new-name name))
          (candidates (loop for space in (all-spaces state)
                            when (and (not (eq space mine))
                                      (or (null from) (string-equal from (space-label space)))
                                      (bt2:with-lock-held ((state-lock state))
-                                       (nth-value 1 (gethash name (space-connections space)))))
+                                       (nth-value 1 (gethash name (space-entries space)))))
                              collect space)))
     (cond ((null candidates)
            (bad-argument "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from))
           ((rest candidates)
            (bad-argument "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name)))
     (let* ((from-space (first candidates))
-           (conn (bt2:with-lock-held ((state-lock state))
-                   (when (nth-value 1 (gethash target (space-connections mine)))
-                     (bad-argument "This session already has a connection named ~S: pass name to adopt it under another" target))
-                   (let ((conn (gethash name (space-connections from-space))))
-                     (flet ((move (table-of)
-                              (multiple-value-bind (value found) (gethash name (funcall table-of from-space))
-                                (when found
-                                  (setf (gethash target (funcall table-of mine)) value)
-                                  (remhash name (funcall table-of from-space))))))
-                       (move #'space-connections) (move #'space-dead) (move #'space-languages) (move #'space-traces))
-                     (loop for (channel-name . channel) in (loop for k being the hash-keys of (space-channels from-space)
-                                                                   using (hash-value ch)
-                                                                 when (eq (repl:repl-channel-connection ch) conn)
-                                                                   collect (cons k ch))
-                           do (remhash channel-name (space-channels from-space))
-                              (setf (gethash channel-name (space-channels mine)) channel))
-                     (when (equal (space-default from-space) name)
-                       (setf (space-default from-space)
-                             (loop for k being the hash-keys of (space-connections from-space) return k)))
-                     (setf (space-default mine) target)
-                     conn))))
+           (entry (bt2:with-lock-held ((state-lock state))
+                    (when (nth-value 1 (gethash target (space-entries mine)))
+                      (bad-argument "This session already has a connection named ~S: pass name to adopt it under another" target))
+                    (let* ((entry (gethash name (space-entries from-space)))
+                           (conn (entry-connection entry)))
+                      (remhash name (space-entries from-space))
+                      (setf (entry-name entry) target
+                            (gethash target (space-entries mine)) entry)
+                      (loop for (channel-name . channel) in (loop for k being the hash-keys of (space-channels from-space)
+                                                                    using (hash-value ch)
+                                                                  when (eq (repl:repl-channel-connection ch) conn)
+                                                                    collect (cons k ch))
+                            do (remhash channel-name (space-channels from-space))
+                               (setf (gethash channel-name (space-channels mine)) channel))
+                      (when (equal (space-default from-space) name)
+                        (setf (space-default from-space)
+                              (loop for k being the hash-keys of (space-entries from-space) return k)))
+                      (setf (space-default mine) target)
+                      entry)))
+           (conn (entry-connection entry)))
       (let ((*space* from-space)) (note-connection name nil :state state))
       (let ((*space* mine))
         (watch-connection target conn)
-        (unless (bt2:with-lock-held ((state-lock state)) (nth-value 1 (gethash target (space-dead mine))))
+        (unless (entry-dead entry)
           (note-connection target conn :state state)))
       (values conn target (space-label from-space)))))
 
@@ -571,31 +572,49 @@ the label of the session it came from."
   (multiple-value-bind (conn name)
       (bt2:with-lock-held ((state-lock state))
         (let ((name (or name (state-default-connection state))))
-          (values (and name (gethash name (state-connections state))) name)))
+          (values (and name (alexandria:when-let ((entry (gethash name (state-entries state))))
+                              (entry-connection entry))) name)))
     (cond (conn)
           ((null name) (error 'no-connection))
           (t (error 'unknown-connection :name name
                                         :elsewhere (sessions-with-connection name :state state))))))
 
+(defun connection-entry-of (conn state)
+  "#155: CONN's entry in the current space, or NIL. Call with the state lock held."
+  (loop for entry being the hash-values of (state-entries state)
+        when (eq (entry-connection entry) conn) return entry))
+
 (defun registered-name (conn &key (state *state*))
   "The name CONN is registered under, or NIL."
   (bt2:with-lock-held ((state-lock state))
-    (loop for name being the hash-keys of (state-connections state) using (hash-value c)
-          when (eq c conn) return name)))
+    (alexandria:when-let ((entry (connection-entry-of conn state)))
+      (entry-name entry))))
+
+(defun connection-named (name &key (state *state*))
+  "Connection NAME of the current session space, or NIL."
+  (bt2:with-lock-held ((state-lock state))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (entry-connection entry))))
+
+(defun note-connection-language (name language &key (state *state*))
+  "Keep LANGUAGE as connection NAME's (CONNECTION-LANGUAGE asks no more)."
+  (bt2:with-lock-held ((state-lock state))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (setf (entry-language entry) language))))
 
 (defun connection-language (conn &key (state *state*))
   "Language keyword of CONN's runtime (:COMMON-LISP, :PYTHON, :JAVASCRIPT,
 :SHELL, :POWERSHELL), :UNKNOWN when it does not say. Asked once per
 registered connection."
-  (let ((name (registered-name conn :state state)))
-    (or (and name (bt2:with-lock-held ((state-lock state))
-                    (gethash name (state-languages state))))
-        (let ((language (or (repl:connection-info-language (repl:repl-connection-info conn))
-                            :unknown)))
-          (when name
-            (bt2:with-lock-held ((state-lock state))
-              (setf (gethash name (state-languages state)) language)))
-          language))))
+  (or (bt2:with-lock-held ((state-lock state))
+        (alexandria:when-let ((entry (connection-entry-of conn state)))
+          (entry-language entry)))
+      (let ((language (or (repl:connection-info-language (repl:repl-connection-info conn))
+                          :unknown)))
+        (bt2:with-lock-held ((state-lock state))
+          (alexandria:when-let ((entry (connection-entry-of conn state)))
+            (setf (entry-language entry) language)))
+        language)))
 
 (defun lisp-connection-p (conn &key (state *state*))
   "True when CONN is a Common Lisp image: Lisp forms, packages and ASDF apply."
@@ -614,17 +633,19 @@ registered connection."
 
 (defun note-trace (name entry &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
-    (let ((entries (cons entry (gethash name (state-traces state)))))
-      (setf (gethash name (state-traces state))
-            (if (> (length entries) *trace-entries-kept*)
-                (subseq entries 0 *trace-entries-kept*)
-                entries)))))
+    (alexandria:when-let ((connection (gethash name (state-entries state))))
+      (let ((entries (cons entry (entry-traced connection))))
+        (setf (entry-traced connection)
+              (if (> (length entries) *trace-entries-kept*)
+                  (subseq entries 0 *trace-entries-kept*)
+                  entries))))))
 
 (defun take-trace (name &key (state *state*))
   "Trace entries of connection NAME since the last call, oldest first."
   (bt2:with-lock-held ((state-lock state))
-    (prog1 (reverse (gethash name (state-traces state)))
-      (remhash name (state-traces state)))))
+    (alexandria:when-let ((connection (gethash name (state-entries state))))
+      (prog1 (reverse (entry-traced connection))
+        (setf (entry-traced connection) '())))))
 
 (defun find-channel (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
@@ -645,14 +666,14 @@ under the same lock (#90). → the name."
   "A PREFIX-N name no connection of STATE has. Call with the state lock held."
   (loop for i from 1
         for name = (format nil "~A-~D" prefix i)
-        unless (gethash name (state-connections state)) return name))
+        unless (gethash name (state-entries state)) return name))
 
 (defun connections-snapshot (&key (state *state*))
   "#90: ((name . connection) …) sorted by name, and the default name, read under
 the state lock: callers then talk to the images without holding it."
   (bt2:with-lock-held ((state-lock state))
-    (values (sort (loop for name being the hash-keys of (state-connections state) using (hash-value c)
-                        collect (cons name c))
+    (values (sort (loop for entry being the hash-values of (state-entries state)
+                        collect (cons (entry-name entry) (entry-connection entry)))
                   #'string< :key #'car)
             (state-default-connection state))))
 

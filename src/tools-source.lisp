@@ -10,9 +10,9 @@
            (let ((ch (bt2:with-lock-held ((state-lock *state*))
                        (gethash channel (state-channels *state*)))))
              (and ch (values (repl:repl-channel-connection ch) (repl:repl-channel-thread ch)))))
-          (t (bt2:with-lock-held ((state-lock *state*))
-               (let ((name (or (arg-string args "connection") (state-default-connection *state*))))
-                 (and name (values (gethash name (state-connections *state*)) nil))))))))
+          (t (let ((name (bt2:with-lock-held ((state-lock *state*))
+                           (or (arg-string args "connection") (state-default-connection *state*)))))
+               (and name (values (connection-named name) nil)))))))
 
 (defun capability-missing (tool condition conn)
   "A CAPABILITY-MISSING for TOOL from CONDITION (a REPL:REPL-NOT-SUPPORTED) on

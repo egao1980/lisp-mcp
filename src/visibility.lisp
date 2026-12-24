@@ -159,9 +159,11 @@ tools changed; the client is told then."
 drop its visibility facts. Once: NIL when NAME is no longer CONN
 (disconnected, replaced) or is already dead. → true when marked."
   (when (bt2:with-lock-held ((state-lock state))
-          (and (eq conn (gethash name (state-connections state)))
-               (not (nth-value 1 (gethash name (state-dead state))))
-               (setf (gethash name (state-dead state)) (or reason "connection closed"))))
+          (let ((entry (gethash name (state-entries state))))
+            (and entry
+                 (eq conn (entry-connection entry))
+                 (not (entry-dead entry))
+                 (setf (entry-dead entry) (or reason "connection closed")))))
     (note-connection name nil :state state)
     (let ((*state* state))
       (notify-log "warning" (format nil "repl/~A" name)
@@ -171,15 +173,13 @@ drop its visibility facts. Once: NIL when NAME is no longer CONN
 (defun connection-dead-reason (name &key (state *state*))
   "Why connection NAME is dead, or NIL while it lives."
   (bt2:with-lock-held ((state-lock state))
-    (values (gethash name (state-dead state)))))
+    (alexandria:when-let ((entry (gethash name (state-entries state))))
+      (entry-dead entry))))
 
 (defun note-lost-connections (reason &key (state *state*))
   "Mark dead, for REASON, every connection of STATE that is no longer connected."
   (when state
-    (loop for (name . conn) in (bt2:with-lock-held ((state-lock state))
-                                 (loop for name being the hash-keys of (state-connections state)
-                                         using (hash-value c)
-                                       collect (cons name c)))
+    (loop for (name . conn) in (connections-snapshot :state state)
           unless (ignore-errors (repl:repl-connected-p conn))
             do (connection-died name conn reason :state state))))
 

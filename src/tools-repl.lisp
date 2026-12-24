@@ -130,8 +130,7 @@ context; then its capabilities (what the image tools can do on it)."
         (format nil "~A: ~A" name (stopped-image-note process))
         (let* ((info (repl:repl-connection-info c))
                (language (or (repl:connection-info-language info) :unknown)))
-          (bt2:with-lock-held ((state-lock *state*))
-            (setf (gethash name (state-languages *state*)) language))
+          (note-connection-language name language)
           (format nil "~A: ~(~A~) ~A ~A, pid ~A, context ~A~:[ (attached)~; (spawned)~]~%  capabilities: ~(~{~A~^ ~}~)~%"
                   name language
                   (repl:connection-info-implementation info) (repl:connection-info-version info)

@@ -261,11 +261,7 @@ ON-IMAGE-EVENT (it is not queued)."
 
 (defun %connection-name (state conn)
   "The name CONN is registered under in STATE, or NIL. Takes the state lock."
-  (and conn
-       (bt2:with-lock-held ((lm::state-lock state))
-         (loop for name being the hash-keys of (lm::state-connections state)
-                 using (hash-value c)
-               when (eq c conn) return name))))
+  (and conn (lm::registered-name conn :state state)))
 
 (defun %job-event (tools job)
   "The job hook: detached JOB has ended."

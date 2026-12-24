@@ -143,6 +143,31 @@ one), stopped after."
             (ignore-errors (funcall new "repl-disconnect" "connection" "kept"))
             (ignore-errors (funcall old "repl-disconnect" "connection" "kept"))))))))
 
+;;; #155: an adopted connection keeps its entry: language, trace entries, dead mark.
+(deftest adopted-connection-keeps-its-entry
+  (with-project (root)
+    (when (shell-or-skip)
+      (call "repl-spawn" "backend" "shell" "name" "img")
+      (let* ((state (lisp-mcp::server-state *server*))
+             (lisp-mcp::*state* state)
+             (conn (lisp-mcp::find-connection "img" state))
+             (language (lisp-mcp::connection-language conn))
+             (other (lisp-mcp::find-space state "other-session" :create t)))
+        (unwind-protect
+             (progn
+               (lisp-mcp::note-trace "img" "traced call")
+               (ok (lisp-mcp::connection-died "img" conn "gone for the test"))
+               (let ((lisp-mcp::*space* other))
+                 (multiple-value-bind (adopted name) (lisp-mcp::adopt-connection "img" :new-name "kept")
+                   (ok (eq adopted conn))
+                   (ok (equal "kept" name))
+                   (ok (equal "kept" (lisp-mcp::registered-name conn)))
+                   (ok (eq language (lisp-mcp::connection-language conn)) "language kept")
+                   (ok (equal '("traced call") (lisp-mcp::take-trace "kept")) "trace entries kept")
+                   (ok (equal "gone for the test" (lisp-mcp::connection-dead-reason "kept")) "dead mark kept")))
+               (ok (null (lisp-mcp::connection-named "img")) "the first session no longer has it"))
+          (ignore-errors (lisp-mcp::disconnect-connection conn :kill t)))))))
+
 (defun end-session (port client)
   "DELETE CLIENT's MCP session, as a client does when it goes away."
   (raw-http port "DELETE" "/mcp"

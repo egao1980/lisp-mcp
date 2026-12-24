@@ -453,9 +453,9 @@ only the offending resources. Runs before the handler."
   "After an :OBSERVE repl-connect: make the new (default) connection, when it
 is a Lisp image, stop being the image's default for unowned debuggers."
   (let* ((state (lisp-tools-state tools))
-         (conn (bt2:with-lock-held ((lm::state-lock state))
-                 (let ((name (lm::state-default-connection state)))
-                   (and name (gethash name (lm::state-connections state)))))))
+         (conn (let ((name (bt2:with-lock-held ((lm::state-lock state))
+                             (lm::state-default-connection state))))
+                 (and name (lm::connection-named name :state state)))))
     (when (and conn (lm::lisp-connection-p conn :state state))
       (handler-case (repl:repl-eval conn +keep-owner-default-form+ :package "CL-USER")
         (error (e) (warn "lisp-tools: could not keep the image owner's default connection: ~A" e))))))
@@ -509,9 +509,8 @@ keep running), interrupt running jobs, and refuse later calls. Idempotent.
             (%events tools) '()
             (lm::state-connection-hook state) nil
             (lm::state-job-hook state) nil
-            connections (loop for name being the hash-keys of (lm::state-connections state)
-                                using (hash-value conn)
-                              collect (cons name conn))
+            connections (loop for entry being the hash-values of (lm::state-entries state)
+                              collect (cons (lm::entry-name entry) (lm::entry-connection entry)))
             jobs (remove-if-not #'lm::job-running-p (lm::state-jobs state))))
     ;; One dead wire must not keep the other images alive: a REPL-ERROR on
     ;; one connection is dropped and the rest are still closed.
@@ -548,8 +547,7 @@ the session: a failure signals REPL-PROTOCOL:REPL-ERROR."
               (t (let* ((info (repl:repl-connection-info conn))
                         (language (or (repl:connection-info-language info) :unknown)))
                    (when name
-                     (bt2:with-lock-held ((lm::state-lock lm:*state*))
-                       (setf (gethash name (lm::state-languages lm:*state*)) language)))
+                     (lm::note-connection-language name language))
                    (list :name name
                          :language language
                          :implementation (repl:connection-info-implementation info)

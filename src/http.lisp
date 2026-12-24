@@ -46,7 +46,7 @@ ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
                      (ignore-errors (disconnect-connection c :kill t))
                      (remove-connection name :state state)))
           (when (zerop (bt2:with-lock-held ((state-lock state))
-                         (hash-table-count (space-connections space))))
+                         (hash-table-count (space-entries space))))
             (bt2:with-lock-held ((state-spaces-lock state))
               (remhash (space-key space) (state-spaces state)))))))))
 
