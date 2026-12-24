@@ -12,18 +12,23 @@ LIVE (separate process): repl-spawn (SBCL with Slynk, or Swank if named; or back
 DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals, debug-eval-in-frame, debug-step, then debug-invoke-restart.")
     (:inspect "
 INSPECT: inspect (code, result id) → iN; inspect-part {inspector: iN}.")
+    (:ui "
+UI: see ui-tree.")
     (:jobs "
 JOBS: a call past its timeout (seconds) keeps running as job jN: do not start it again; job-wait for it; job-cancel interrupts it.")
     (:output "
 LONG OUTPUT: a cut-short result names a stored id oN: read it with output-read (offset, grep), do not re-run."))
   "Server instruction text by group; :source-image and :edit-image are added
-when an image group is on too.")
+when an image group is on too. 0.25.0 (#148): the :ui part is this short
+because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
+17 of them free when the ui group came; what an agent needs to know about
+`run` and paths is in the descriptions of ui-tree, ui-find and ui-act.")
 
 (defparameter *argument-notes*
   '(((:source :edit :repl) "path is relative to the root")
     ((:source :edit :repl) "symbol may be pkg:name, package is for an unqualified one")
     ((:repl :debug :inspect) "context is package for any runtime (module, directory)")
-    ((:repl :debug :inspect :jobs) "connection names an image (default: the latest)")
+    ((:repl :debug :inspect :ui :jobs) "connection names an image (default: the latest)")
     ((:edit :repl :debug :inspect) "verbose=true gives full detail"))
   "Arguments that carry no description, explained once: (groups text).")
 
@@ -119,12 +124,13 @@ DEFINE-RESOURCE-TEMPLATE, by group)."
 (defun call-tool-text (name args)
   (funcall (tool-def-handler (find-tool name)) args))
 
-(defun served-handler (tool)
+(defun served-handler (tool &key (wrap #'identity))
   "TOOL's handler as a server calls it: a job when it has a job timeout,
-its result bounded unless it is unbounded (#154: both from TOOL's slots)."
+its result bounded unless it is unbounded (#154: both from TOOL's slots).
+WRAP takes the (job) handler and returns the one to bound."
   (let* ((name (tool-def-name tool))
          (handler (tool-def-handler tool)))
-    (bounded-handler name (if (tool-def-job-timeout tool) (job-handler name handler) handler))))
+    (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler)))))
 
 (defparameter *image-arguments* '("live" "compile" "connection")
   "Arguments of source and edit tools that only matter with a live image.")
@@ -162,6 +168,36 @@ notices, job ends), filtered by LEVEL."
   (declare (ignore level))
   (note-logs-wanted :state (server-state server)))
 
+(defmethod mcp:mcp-initialize :after ((server lisp-mcp-server) &key client-info &allow-other-keys)
+  "0.25.0 (#148): the client's name (clientInfo.name) is the caller the ui
+tools give ui-protocol for this session (UI-CALLER)."
+  (let ((name (and (hash-table-p client-info) (gethash "name" client-info))))
+    (when (and (stringp name) (plusp (length name)))
+      (let ((*state* (server-state server)))
+        (setf (space-client-name (current-space)) name)))))
+
+(defmethod mcp:subscribe-resource :around ((server lisp-mcp-server) uri &key)
+  "0.25.0 (#148): a subscription to lisp-ui://{run}/tree starts this session's
+watcher of the run (PREPARE-UI-WATCH). It ends by itself once the
+subscription, the session or the connection is gone."
+  (let ((start (let ((*state* (server-state server)))
+                 (prepare-ui-watch uri :server server))))
+    (multiple-value-prog1 (call-next-method)
+      (when start (funcall start)))))
+
+(defmethod mcp:listen-subscriptions :around ((server lisp-mcp-server) filters &key)
+  "0.25.0 (#148): subscriptions/listen (2026-07-28 era) with lisp-ui://{run}/tree
+among its resourceSubscriptions starts the same watcher of each such run as
+resources/subscribe does, once the listen is recorded. A run that cannot be
+watched refuses the listen, as it refuses a subscription."
+  (let* ((uris (and (hash-table-p filters) (gethash "resourceSubscriptions" filters)))
+         (starts (let ((*state* (server-state server)))
+                   (loop for uri in (and (typep uris 'sequence) (coerce uris 'list))
+                         for start = (and (stringp uri) (prepare-ui-watch uri :server server))
+                         when start collect start))))
+    (multiple-value-prog1 (call-next-method)
+      (mapc #'funcall starts))))
+
 (defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
 selects (see PARSE-TOOL-GROUPS; default all). ROOT is a directory, or a list
@@ -182,6 +218,9 @@ says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
                              (mcp:make-mcp-tool tool-name :description (tool-def-description tool)
                                                           :input-schema (tool-schema tool-name (tool-def-schema tool))
                                                           :annotations (tool-def-annotations tool)
-                                                          :handler (served-handler tool))))))
+                                                          :handler (served-handler tool
+                                                                                   :wrap (lambda (handler)
+                                                                                           ;; 0.25.0 (#148): outside the job handler, in the request's thread
+                                                                                           (ui-probing-handler tool-name handler))))))))
     (register-resources server)
     server))

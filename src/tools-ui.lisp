@@ -208,13 +208,11 @@ UI-IMAGE-ERROR."
          (error 'ui-not-actionable :action action :path path :run run :reason reason
                                    :explanation explanation)))
       (:unknown-class
-       (error 'bad-argument
-              :message (format nil "No class named ~A in the image (a name in stack-ui, or package:name)"
-                               (second answer))))
+       (bad-argument "No class named ~A in the image (a name in stack-ui, or package:name)"
+                     (second answer)))
       (:unknown-role
-       (error 'bad-argument
-              :message (format nil "No role named ~A in the image (a role's name, such as button)"
-                               (second answer))))
+       (bad-argument "No role named ~A in the image (a role's name, such as button)"
+                     (second answer)))
       (:error
        (error 'ui-image-error :message (princ-to-string (second answer))))
       (t
@@ -246,8 +244,8 @@ Only a live Common Lisp image that evaluates is asked. One that does not
 answer keeps its facts: the next call on it says what is wrong."
   (let ((conn (and name
                    (bt2:with-lock-held ((state-lock state))
-                     (and (not (nth-value 1 (gethash name (state-dead state))))
-                          (gethash name (state-connections state)))))))
+                     (alexandria:when-let ((entry (gethash name (state-entries state))))
+                       (and (not (entry-dead entry)) (entry-connection entry)))))))
     (when (and conn
                (repl:repl-connected-p conn)
                (member :eval (repl:repl-capabilities conn))
@@ -299,9 +297,8 @@ thread, where a change of the tool list is told."
           ((and (typep value 'sequence) (not (stringp value))
                 (every (lambda (key) (or (stringp key) (integerp key))) value))
            (coerce value 'list))
-          (t (error 'bad-argument
-                    :message (format nil "~A must be a path: a JSON array of keys (strings or integers), as ui-find prints it, e.g. [\"main\",\"items\",2]"
-                                     name))))))
+          (t (bad-argument "~A must be a path: a JSON array of keys (strings or integers), as ui-find prints it, e.g. [\"main\",\"items\",2]"
+                           name)))))
 
 (defun ui-value-argument (args)
   "The `value` of ui-act. → (values value present-p): a string, a number, T or
@@ -313,15 +310,13 @@ NIL (true / false), or a list of strings."
           ((member value '(t :true)) (values t t))
           ((member value '(nil :false :json-false)) (values nil t))
           ((and (typep value 'sequence) (every #'stringp value)) (values (coerce value 'list) t))
-          (t (error 'bad-argument
-                    :message "value must be a string, a number, true / false, or an array of strings")))))
+          (t (bad-argument "value must be a string, a number, true / false, or an array of strings")))))
 
 (defun ui-action-argument (args)
   "The `action` of ui-act as ui-protocol's keyword; anything but one of *UI-ACTIONS* is refused here."
   (let ((action (find (require-arg args "action") *ui-actions* :test #'string-equal)))
     (unless action
-      (error 'bad-argument
-             :message (format nil "Unknown action ~A; use one of ~{~A~^, ~}" (arg-string args "action") *ui-actions*)))
+      (bad-argument "Unknown action ~A; use one of ~{~A~^, ~}" (arg-string args "action") *ui-actions*))
     (values (intern (string-upcase action) :keyword) action)))
 
 (defun ui-criteria-keys (args)
@@ -517,9 +512,8 @@ other connection whose image has it."
                   ((and others (null (rest others)))
                    (values (cdr (first others)) (car (first others))))
                   (others
-                   (error 'bad-argument
-                          :message (format nil "Several connections have a UI run named ~A: ~{~A~^, ~}. Make one the default."
-                                           run (mapcar #'car others))))
+                   (bad-argument "Several connections have a UI run named ~A: ~{~A~^, ~}. Make one the default."
+                                 run (mapcar #'car others)))
                   ;; the default connection says why it cannot
                   (t (values (cdr default-entry) (car default-entry)))))))))
 
@@ -550,8 +544,9 @@ as a new digest, and commits that land together share one notification."
            (and (mcp:resource-subscribed-p server uri session)
                 (space-live-p space :state state)
                 (bt2:with-lock-held ((state-lock state))
-                  (and (eq conn (gethash name (space-connections space)))
-                       (not (nth-value 1 (gethash name (space-dead space))))))
+                  (alexandria:when-let ((entry (gethash name (space-entries space))))
+                    (and (eq conn (entry-connection entry))
+                         (not (entry-dead entry)))))
                 (repl:repl-connected-p conn))))
     (loop while (wanted-p)
           do (let ((digest (ui-tree-digest conn name run last *ui-watch-seconds*)))
