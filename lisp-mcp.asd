@@ -149,7 +149,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("lisp-mcp"
-               (:version "ai-agent-protocol" "0.12.0")
+               (:version "ai-agent-protocol" "0.25.3")
                (:version "llm-protocol" "0.5.0")
                (:version "json-protocol" "0.2.0")
                (:version "json-backend-jzon" "0.2.0"))

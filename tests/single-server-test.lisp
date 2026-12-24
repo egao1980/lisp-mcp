@@ -70,8 +70,9 @@ one), stopped after."
     (alexandria:hash-table-keys seen)))
 
 (deftest no-ironclad-in-the-tool
-  ;; owner rule: ironclad is too slow to load for a tool binary
-  (dolist (system '("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check"))
+  ;; owner rule: ironclad is too slow to load for a tool binary. #120: the
+  ;; agent tool source too (ai-agent-protocol 0.25.3 dropped it)
+  (dolist (system '("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "lisp-mcp/agent"))
     (let ((closure (load-closure system)))
       (ok (< 3 (length closure)) (format nil "~A has a load closure" system))
       (ok (notany (lambda (name) (search "ironclad" name)) closure)
