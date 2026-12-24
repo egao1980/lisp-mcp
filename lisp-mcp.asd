@@ -25,7 +25,10 @@
                (:version "logic-backend-datalog" "0.8.0")
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
-               (:version "json-protocol" "0.2.0"))
+               (:version "json-protocol" "0.2.0")
+               ;; #157: the command line (typed options, env fallbacks, --help)
+               (:version "cli-protocol" "0.3.0")
+               (:version "cli-backend-clingon" "0.3.0"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
@@ -133,7 +136,9 @@
                ;; #118: the single HTTP server
                (:file "single-server-test")
                ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
-               (:file "ui-tools-test"))
+               (:file "ui-tools-test")
+               ;; #157: the command line
+               (:file "cli-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
