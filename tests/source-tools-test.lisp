@@ -241,6 +241,20 @@ goes after the closing parens."
       (ok (equal (alexandria:read-file-into-string path)
                  (format nil "(in-package #:cl-user)~%~%;;; Four sections~%~%(defun a () 1)~%~%(defun b () 2)~%"))))))
 
+;;; #142, #114, #80, #81 (lisp-source-protocol 0.5.2), through the edit tool.
+(deftest edits-around-comments-and-test-forms
+  (with-project (root)
+    (write-project-file root "a.lisp" (format nil "(in-package #:cl-user)~%~%(defun a () 1)~%~%(defun b () 2)  ; done~%~%(defun c () 3)~%~%;;; trailing~%"))
+    (edit "op" "delete" "path" "a.lisp" "locator" "defun c")
+    (edit "op" "replace" "path" "a.lisp" "locator" "defun b" "code" "(defun b () 22)  ; done")
+    (multiple-value-bind (text error)
+        (edit "op" "insert" "path" "a.lisp" "locator" "defun b" "where" "before" "code" ";;; Section B")
+      (ok (not error) text))
+    (edit "op" "insert" "path" "a.lisp" "locator" "defun b" "code" (format nil "(test b-works~%(is (= 22 (b))))"))
+    (ok (equal (project-text root "a.lisp")
+               (format nil "(in-package #:cl-user)~%~%(defun a () 1)~%~%;;; Section B~%~%(defun b () 22)  ; done~%~%(test b-works~%  (is (= 22 (b))))~%~%;;; trailing~%"))
+        (project-text root "a.lisp"))))
+
 (deftest move-and-reindent
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
