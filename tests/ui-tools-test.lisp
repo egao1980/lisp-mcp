@@ -400,7 +400,7 @@ text for more MAKE-HEADLESS-UI arguments."
 (deftest ui-run-without-a-ui-thread-answers-at-once
   (with-ui-image ()
     ;; a headless run's UI thread is the thread that made it: this eval's worker
-    (image-eval "(progn (stack-ui-headless:make-headless-ui (stack-ui-gallery:gallery-program :counter) :name \"orphan\") :made)")
+    (image-eval "(progn (defparameter cl-user::*orphan* (stack-ui-headless:make-headless-ui (stack-ui-gallery:gallery-program :counter) :name \"orphan\")) :kept)")
     (sleep 0.5)
     (ok (search "orphan" (call "ui-list")) "still a live run")
     (let ((start (get-internal-real-time)))
