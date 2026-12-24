@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.25.1"
+  :version "0.26.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -25,7 +25,10 @@
                (:version "logic-backend-datalog" "0.8.0")
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
-               (:version "json-protocol" "0.2.0"))
+               (:version "json-protocol" "0.2.0")
+               ;; #157: the command line (typed options, env fallbacks, --help)
+               (:version "cli-protocol" "0.3.0")
+               (:version "cli-backend-clingon" "0.3.0"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
@@ -133,18 +136,20 @@
                ;; #118: the single HTTP server
                (:file "single-server-test")
                ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
-               (:file "ui-tools-test"))
+               (:file "ui-tools-test")
+               ;; #157: the command line
+               (:file "cli-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.15.4"
+  :version "0.15.5"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("lisp-mcp"
-               (:version "ai-agent-protocol" "0.12.0")
+               (:version "ai-agent-protocol" "0.25.3")
                (:version "llm-protocol" "0.5.0")
                (:version "json-protocol" "0.2.0")
                (:version "json-backend-jzon" "0.2.0"))

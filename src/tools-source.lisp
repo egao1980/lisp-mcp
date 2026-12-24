@@ -27,17 +27,93 @@ CONN (or NIL): it names the capability and lists what CONN offers."
                     :language (and conn (connection-language conn))
                     :offered (and conn (repl:repl-capabilities conn)))))
 
+;;; #139: SBCL cannot recover from heap exhaustion inside GC ("Heap exhausted,
+;;; game over"), so one call that conses past the heap ended the server and
+;;; every session's images. The guard stops calls before that: after a GC that
+;;; leaves the heap above *HEAP-LIMIT-FRACTION*, each running tool call is
+;;; interrupted with HEAP-LIMIT-REACHED, which CAPABILITY-HANDLER turns into a
+;;; RESOURCE-EXHAUSTED tool error; unwinding the call frees what it held.
+
+(defparameter *heap-limit-fraction* 0.75
+  "Running tool calls stop when the heap in use after a GC is above this
+fraction of the dynamic space (#139): the rest is room for the copying GC and
+for what a fast call conses before the guard runs. NIL or 0: no guard.")
+
+(define-condition heap-limit-reached (storage-condition)
+  ((usage :initarg :usage :reader heap-limit-usage)
+   (limit :initarg :limit :reader heap-limit-limit))
+  (:report (lambda (c s)
+             (format s "the heap held ~D MB after a GC, over the ~D MB limit (*heap-limit-fraction*); the call was stopped to keep the server up"
+                     (round (heap-limit-usage c) (expt 2 20)) (round (heap-limit-limit c) (expt 2 20)))))
+  (:documentation "#139: signalled in a running tool call when the heap is nearly full."))
+
+(defvar *running-calls* (make-hash-table :test #'eq)
+  "Threads running a tool call → their call depth (CAPABILITY-HANDLER).
+Under *RUNNING-CALLS-LOCK*, with interrupts off.")
+
+(defvar *running-calls-lock* (bt2:make-lock :name "lisp-mcp running calls"))
+
+(defvar *call-stop* nil
+  "Inside a tool call: a cons whose car becomes true once HEAP-GUARD stopped it.")
+
+(defun call-as-running-call (function)
+  "Call FUNCTION with the current thread counted as running a tool call. The
+count changes with interrupts off, so HEAP-GUARD's interrupt cannot leave it
+half done."
+  (let ((thread (bt2:current-thread))
+        (*call-stop* (list nil)))
+    (flet ((count-call (delta)
+             (bt2:with-lock-held (*running-calls-lock*)
+               (if (plusp (incf (gethash thread *running-calls* 0) delta))
+                   t
+                   (remhash thread *running-calls*)))))
+      #+sbcl
+      (sb-sys:without-interrupts
+       (count-call 1)
+       (unwind-protect (sb-sys:with-local-interrupts (funcall function))
+         (count-call -1)))
+      #-sbcl
+      (progn (count-call 1)
+        (unwind-protect (funcall function) (count-call -1))))))
+
+(defun heap-guard ()
+  "After-GC hook (#139): interrupt every running tool call with
+HEAP-LIMIT-REACHED when the heap is above *HEAP-LIMIT-FRACTION* of its size."
+  #+sbcl
+  (let ((fraction *heap-limit-fraction*))
+    (when (and fraction (plusp fraction))
+      (let ((usage (sb-kernel:dynamic-usage))
+            (limit (floor (* fraction (sb-ext:dynamic-space-size)))))
+        (when (> usage limit)
+          (loop for thread in (bt2:with-lock-held (*running-calls-lock*)
+                                (alexandria:hash-table-keys *running-calls*))
+                unless (eq thread (bt2:current-thread))
+                  do (handler-case
+                         (bt2:interrupt-thread
+                          thread (lambda ()
+                                   ;; once per call: not again while it unwinds,
+                                   ;; nothing once it ended
+                                   (let ((stop *call-stop*))
+                                     (when (and stop (not (car stop)))
+                                       (setf (car stop) t)
+                                       (error 'heap-limit-reached :usage usage :limit limit)))))
+                       (error () nil)))))))
+  nil)
+
+#+sbcl (pushnew 'heap-guard sb-ext:*after-gc-hooks*)
+
 (defun capability-handler (tool handler)
   "HANDLER for TOOL; a REPL:REPL-NOT-SUPPORTED from the protocol (the
 connection's runtime cannot do it) is signalled as a CAPABILITY-MISSING.
 A REPL:REPL-CONNECTION-ERROR first marks dead the connections it left
 closed (NOTE-LOST-CONNECTIONS, #66), then goes on. #82: a STORAGE-CONDITION
 (stack or heap exhausted) is no ERROR, so no handler on the way out takes
-it and it ended the server: it becomes a RESOURCE-EXHAUSTED tool error."
+it and it ended the server: it becomes a RESOURCE-EXHAUSTED tool error.
+#139: the call counts as running for HEAP-GUARD."
   (lambda (args)
     (handler-bind ((repl:repl-connection-error
                      (lambda (e) (note-lost-connections (princ-to-string e)))))
-      (handler-case (funcall handler args)
+      (handler-case (call-as-running-call (lambda () (funcall handler args)))
         (repl:repl-not-supported (e)
           (error (capability-missing tool e (job-connection-of args))))
         (storage-condition (c)

@@ -635,3 +635,34 @@ goes after the closing parens."
       (multiple-value-bind (text error)
           (edits "src/demo.lisp" '("op" "delete" "locator" "defun caller" "expectedHash" ""))
         (ok (not error) (format nil "another spelling of an item key is taken: ~A" text))))))
+
+(deftest edit-refuses-keys-of-other-ops
+  ;; #158: each op checks its own keys, before anything is read or written
+  (with-project (root)
+    (let ((path (write-project-file root "src/demo.lisp" *demo*)))
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "delete" "locator" "defun caller")
+                 '("op" "delete" "locator" "defun frob" "head" "x"))
+        (ok error "a tool error")
+        (ok (search "edits[1]" text) text)
+        (ok (search "head belongs to wrap, not delete" text) text)
+        (ok (search "Nothing was written" text) text))
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "repair" "code" "x"))
+        (ok error "a tool error")
+        (ok (search "code belongs to replace, insert, new-file, not repair" text) text))
+      (multiple-value-bind (text error)
+          (edits "src/demo.lisp" '("op" "rename-symbol" "symbol" "cl-user::frob" "new_name" "f"
+                                   "targetPath" "x"))
+        (ok error "a tool error")
+        (ok (search "targetPath belongs to move, not rename-symbol" text) text))
+      (ok (equal *demo* (alexandria:read-file-into-string path)) "the file is unchanged"))))
+
+(deftest edit-schema-from-op-registry
+  ;; #158: the op enum and the per-key notes come from the op definitions
+  (let ((props (gethash "properties" lisp-mcp::+edit-item+)))
+    (ok (equal (coerce (gethash "enum" (gethash "op" props)) 'list)
+               (mapcar #'lisp-mcp::edit-op-name lisp-mcp::*edit-op-registry*)))
+    (ok (equal (gethash "description" (gethash "head" props)) "wrap"))
+    (ok (equal (gethash "description" (gethash "target_path" props)) "move"))
+    (ok (equal (gethash "description" (gethash "index" props)) "repair: imbalance"))))

@@ -65,3 +65,72 @@
              (macro-files (lisp-mcp::indentation-sources (lisp-mcp::index-scope root))))
         (ok (< (length macro-files) 20)
             (format nil "parsed ~D macro files of 40" (length macro-files)))))))
+
+(deftest heap-guard-stops-a-consing-call
+  ;; #139: a call that keeps consing is stopped with a tool error before the
+  ;; heap is full, and the next call runs. The limit is set 200 MB above what
+  ;; is in use now (globally: the guard runs in the finalizer thread); the call
+  ;; gives up on its own at 800 MB, so a broken guard fails the test instead
+  ;; of the image.
+  #+sbcl
+  (let ((retained 0)
+        (old lisp-mcp::*heap-limit-fraction*))
+    (sb-ext:gc :full t)
+    (setf lisp-mcp::*heap-limit-fraction*
+          (/ (+ (sb-kernel:dynamic-usage) (* 200 (expt 2 20))) (sb-ext:dynamic-space-size)))
+    (unwind-protect
+         (let* ((handler (lisp-mcp::capability-handler
+                          "cons-a-lot"
+                          (lambda (args)
+                            (declare (ignore args))
+                            (let ((keep '()))
+                              (loop while (< retained (* 800 (expt 2 20)))
+                                    do (push (make-array 100000 :element-type '(unsigned-byte 64)) keep)
+                                       (incf retained (* 8 100000)))
+                              (length keep)))))
+                (error (handler-case (progn (funcall handler nil) nil)
+                         (lisp-mcp::resource-exhausted (e) e))))
+           (ok error (format nil "stopped after ~D MB" (round retained (expt 2 20))))
+           (ok (< retained (* 800 (expt 2 20))) "before its own bound")
+           (ok (typep (and error (lisp-mcp::resource-exhausted-cause error)) 'lisp-mcp::heap-limit-reached))
+           (ok (search "to keep the server up" (princ-to-string error)) (princ-to-string error)))
+      (setf lisp-mcp::*heap-limit-fraction* old))
+    (sb-ext:gc :full t)
+    (ok (equal "ok" (funcall (lisp-mcp::capability-handler "after" (lambda (args) (declare (ignore args)) "ok")) nil))
+        "the next call runs")
+    (ok (zerop (hash-table-count lisp-mcp::*running-calls*)) "no call left counted"))
+  #-sbcl (skip "the heap guard is SBCL only"))
+
+(deftest file-in-no-repository-reads-a-narrow-scope
+  ;; #138: a file with no .git above it read the whole root, every Lisp file
+  ;; under a home-directory root
+  (with-project (root)
+    (let ((lisp-mcp::*state* (lisp-mcp::server-state *server*)))
+      (flet ((scope-p (name directory)
+               (equal (namestring (lisp-mcp::project-directory (truename (merge-pathnames name root))))
+                      (namestring (truename (merge-pathnames directory root))))))
+        (write-project-file root "loose/probe.lisp" *issue-137-file*)
+        (write-plain-files root 6)
+        (ok (scope-p "loose/probe.lisp" "") "a small root is read whole, as before")
+        (let ((lisp-mcp::*no-repository-file-limit* 3))
+          (ok (scope-p "loose/probe.lisp" "loose/") "a big root: the file's own directory")
+          (write-project-file root "sys/sys.asd" "(defsystem \"sys\")")
+          (write-project-file root "sys/src/a.lisp" "(defun a () 1)")
+          (ok (scope-p "sys/src/a.lisp" "sys/") "the nearest directory with an .asd")
+          (write-project-file root "repo/.git" "gitdir: elsewhere")
+          (write-project-file root "repo/sub/x.asd" "(defsystem \"x\")")
+          (write-project-file root "repo/sub/b.lisp" "(defun b () 2)")
+          (ok (scope-p "repo/sub/b.lisp" "repo/") "a repository still wins"))))))
+
+(deftest no-repository-check-lists-no-more-than-the-limit
+  ;; #138: deciding the scope stops listing once the root has more files than the limit
+  (with-project (root)
+    (write-project-file root "loose/probe.lisp" *issue-137-file*)
+    (write-plain-files root 40)
+    (let* ((lisp-mcp::*no-repository-file-limit* 5)
+           (lisp-mcp::*files-read* '())
+           (out (call "source-check" "path" "loose/probe.lisp")))
+      (ok (search "note opaque-syntax" out) out)
+      (ok (not (search "skipped" out)) "nothing to skip in its own directory")
+      (ok (notany (lambda (f) (search "/other/" (namestring f))) lisp-mcp::*files-read*)
+          (format nil "read ~{~A~^, ~}" lisp-mcp::*files-read*)))))

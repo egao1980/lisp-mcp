@@ -106,21 +106,43 @@ PATHNAME's repository (the root's without PATHNAME; #82)."
 (defun backward-p (args)
   (string-equal (arg-string args "direction" "forward") "backward"))
 
-(defun node-plan (op parsed node args)
-  "Edit plan of the one-form OP on NODE of PARSED."
-  (alexandria:switch (op :test #'string-equal)
-    ("wrap" (src:wrap-node parsed node (let ((h (arg-string args "head"))) (and h (plusp (length h)) h))))
-    ("splice" (src:splice-node parsed node))
-    ("raise" (src:raise-node parsed node))
-    ("slurp" (if (backward-p args) (src:slurp-backward parsed node) (src:slurp-forward parsed node)))
-    ("barf" (if (backward-p args) (src:barf-backward parsed node) (src:barf-forward parsed node)))
-    ("transpose" (src:transpose-nodes parsed node))))
-
 ;;; A batch keeps each file's text as the items so far left it.
 
-(defparameter *edit-ops*
-  '("replace" "insert" "delete" "wrap" "splice" "raise" "slurp" "barf" "transpose"
-    "move" "repair" "rename-symbol" "add-export" "new-file"))
+;;; #158: an edit op is one DEFINE-EDIT-OP form: its name, scope, the item
+;;; keys it takes and its planner. The op enum, the per-key notes of the item
+;;; schema and the key check come from this registry.
+
+(defstruct (edit-op (:constructor make-edit-op (name scope arguments function)))
+  (name "" :type string :read-only t)
+  (scope :node :type (member :batch :file :node) :read-only t)
+  (arguments '() :type list :read-only t)
+  (function #'identity :type function :read-only t))
+
+(defvar *edit-op-registry* '()
+  "EDIT-OPs in definition order: the order of the op enum.")
+
+(defun register-edit-op (op)
+  (let ((old (position (edit-op-name op) *edit-op-registry* :key #'edit-op-name :test #'string=)))
+    (if old
+        (setf (nth old *edit-op-registry*) op)
+        (setf *edit-op-registry* (append *edit-op-registry* (list op))))
+    op))
+
+(defmacro define-edit-op (name (&key (scope :node) arguments) lambda-list &body body)
+  "Define edit op NAME. SCOPE says what its planner (LAMBDA-LIST, BODY) gets:
+:BATCH (batch item args) and returns its result line; :FILE (batch file item),
+called once the item's path is read and its expected_hash checked, returns its
+result line; :NODE (parsed node item), NODE at the item's locator, returns an
+edit plan. ARGUMENTS: the item keys the op takes besides op, and besides path
+and expected_hash (:FILE, :NODE) and locator (:NODE)."
+  `(register-edit-op
+    (make-edit-op ,name ,scope
+                  ',(append (ecase scope
+                              (:batch '())
+                              (:file '("path" "expected_hash"))
+                              (:node '("path" "expected_hash" "locator")))
+                            arguments)
+                  (lambda ,lambda-list ,@body))))
 
 (defclass batch-file ()
   ((name :initarg :name :reader batch-file-name)
@@ -215,16 +237,6 @@ goes in the hint."
     (or (find where '(:after :before :first :last) :test #'string-equal)
         (bad-argument "where ~S: use before, after, first or last" where))))
 
-(defun node-op-plan (op parsed node item)
-  "Edit plan of the one-form OP on NODE of PARSED."
-  (alexandria:switch (op :test #'string=)
-    ("replace" (src:replace-node parsed node (require-arg item "code")))
-    ("insert" (if (eq (item-where item) :before)
-                  (src:insert-before parsed node (require-arg item "code"))
-                  (src:insert-after parsed node (require-arg item "code"))))
-    ("delete" (src:delete-node parsed node))
-    (t (node-plan op parsed node item))))
-
 (defun batch-move (batch file item)
   "op move: the form next to target_locator (where before / after), or first /
 last inside it, in FILE or target_path."
@@ -317,39 +329,94 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
          (not (string-equal pattern (format nil "(~A ___)" locator)))
          pattern)))
 
+(defun apply-node-op (batch file item name planner)
+  "Apply PLANNER's plan (parsed node item) for the form at ITEM's locator in
+FILE's current text. → the result line of op NAME."
+  (let* ((parsed (batch-file-current file))
+         (locator (require-arg item "locator"))
+         (node (locate-in parsed locator)))
+    (batch-apply batch (funcall planner parsed node item))
+    (format nil "~A ~S ~A~@[ = ~A~]" name locator (batch-file-name file) (other-selector node locator))))
+
+(define-edit-op "replace" (:arguments ("code")) (parsed node item)
+  (src:replace-node parsed node (require-arg item "code")))
+
+(define-edit-op "insert" (:scope :file :arguments ("locator" "code" "where")) (batch file item)
+  (let ((where (item-where item)))
+    (if (member where '(:first :last))
+        (let ((parsed (batch-file-current file))
+              (locator (require-arg item "locator")))
+          (multiple-value-bind (anchor side)
+              (call-with-locator parsed locator (lambda (l) (src:insertion-point parsed l where)))
+            (batch-apply batch (src:insert-at parsed anchor side (require-arg item "code")))
+            (format nil "insert ~S ~(~A~) ~A" locator where (batch-file-name file))))
+        (apply-node-op batch file item "insert"
+                       (lambda (parsed node item)
+                         (if (eq where :before)
+                             (src:insert-before parsed node (require-arg item "code"))
+                             (src:insert-after parsed node (require-arg item "code"))))))))
+
+(define-edit-op "delete" () (parsed node item)
+  (declare (ignore item))
+  (src:delete-node parsed node))
+
+(define-edit-op "wrap" (:arguments ("head")) (parsed node item)
+  (src:wrap-node parsed node (let ((h (arg-string item "head"))) (and h (plusp (length h)) h))))
+
+(define-edit-op "splice" () (parsed node item)
+  (declare (ignore item))
+  (src:splice-node parsed node))
+
+(define-edit-op "raise" () (parsed node item)
+  (declare (ignore item))
+  (src:raise-node parsed node))
+
+(define-edit-op "slurp" (:arguments ("direction")) (parsed node item)
+  (if (backward-p item) (src:slurp-backward parsed node) (src:slurp-forward parsed node)))
+
+(define-edit-op "barf" (:arguments ("direction")) (parsed node item)
+  (if (backward-p item) (src:barf-backward parsed node) (src:barf-forward parsed node)))
+
+(define-edit-op "transpose" () (parsed node item)
+  (declare (ignore item))
+  (src:transpose-nodes parsed node))
+
+(define-edit-op "move" (:scope :file
+                        :arguments ("locator" "target_locator" "target_path" "target_expected_hash" "where"))
+    (batch file item)
+  (batch-move batch file item))
+
+(define-edit-op "repair" (:scope :file :arguments ("index")) (batch file item)
+  (let* ((index (arg-int item "index" 0))
+         (imbalance (nth index (src:parsed-source-imbalances (batch-file-current file)))))
+    (unless imbalance
+      (bad-argument "~A has no imbalance ~D" (batch-file-name file) index))
+    (batch-apply batch (src:repair-parens (batch-file-current file) :imbalance imbalance))
+    (format nil "repair ~A imbalance ~D" (batch-file-name file) index)))
+
+(define-edit-op "rename-symbol" (:scope :batch :arguments ("path" "symbol" "package" "new_name"))
+    (batch item args)
+  (batch-rename batch item args))
+
+(define-edit-op "add-export" (:scope :file :arguments ("package" "symbol")) (batch file item)
+  (batch-apply batch (src:add-export (batch-file-current file) (require-arg item "package")
+                                     (require-arg item "symbol")))
+  (format nil "add-export ~A ~A" (arg-string item "symbol") (batch-file-name file)))
+
+(define-edit-op "new-file" (:scope :batch :arguments ("path" "code")) (batch item args)
+  (batch-new-file batch item args))
+
 (defun run-item (batch op item args)
-  "Plan ITEM (operation OP) on BATCH's current texts and apply it. → its line."
-  (alexandria:switch (op :test #'string=)
-    ("new-file" (batch-new-file batch item args))
-    ("rename-symbol" (batch-rename batch item args))
-    (t
-     (let ((file (batch-entry batch (item-path item args)))
-           (locator (arg-string item "locator")))
-       (check-batch-hash file (arg-string item "expected_hash") item locator)
-       (let ((parsed (batch-file-current file)))
-         (alexandria:switch (op :test #'string=)
-           ("move" (batch-move batch file item))
-           ("repair"
-            (let* ((index (arg-int item "index" 0))
-                   (imbalance (nth index (src:parsed-source-imbalances parsed))))
-              (unless imbalance
-                (bad-argument "~A has no imbalance ~D" (batch-file-name file) index))
-              (batch-apply batch (src:repair-parens parsed :imbalance imbalance))
-              (format nil "repair ~A imbalance ~D" (batch-file-name file) index)))
-           ("add-export"
-            (batch-apply batch (src:add-export parsed (require-arg item "package") (require-arg item "symbol")))
-            (format nil "add-export ~A ~A" (arg-string item "symbol") (batch-file-name file)))
-           (t
-            (let ((where (item-where item))
-                  (locator (require-arg item "locator")))
-              (if (and (string= op "insert") (member where '(:first :last)))
-                  (multiple-value-bind (anchor side)
-                      (call-with-locator parsed locator (lambda (l) (src:insertion-point parsed l where)))
-                    (batch-apply batch (src:insert-at parsed anchor side (require-arg item "code")))
-                    (format nil "insert ~S ~(~A~) ~A" locator where (batch-file-name file)))
-                  (let ((node (locate-in parsed locator)))
-                    (batch-apply batch (node-op-plan op parsed node item))
-                    (format nil "~A ~S ~A~@[ = ~A~]" op locator (batch-file-name file) (other-selector node locator))))))))))))
+  "Plan ITEM (the EDIT-OP OP) on BATCH's current texts and apply it. → its line."
+  (let ((function (edit-op-function op)))
+    (ecase (edit-op-scope op)
+      (:batch (funcall function batch item args))
+      ((:file :node)
+       (let ((file (batch-entry batch (item-path item args))))
+         (check-batch-hash file (arg-string item "expected_hash") item (arg-string item "locator"))
+         (if (eq (edit-op-scope op) :file)
+             (funcall function batch file item)
+             (apply-node-op batch file item (edit-op-name op) function)))))))
 
 (defun edit-items (args)
   "The edits argument as a list of JSON objects, or a BAD-ARGUMENT. #98: an
@@ -368,13 +435,17 @@ written, with its index (a dry_run inside an item was ignored, and the edit writ
     items))
 
 (defun item-op (item)
-  (let ((op (substitute #\- #\_ (require-arg item "op"))))
-    (or (find op *edit-ops* :test #'string-equal)
-        (bad-argument "Unknown op ~S; one of ~{~A~^, ~}" op *edit-ops*))))
+  "ITEM's EDIT-OP, its keys checked against the op's (#158)."
+  (let* ((name (substitute #\- #\_ (require-arg item "op")))
+         (op (or (find name *edit-op-registry* :key #'edit-op-name :test #'string-equal)
+                 (bad-argument "Unknown op ~S; one of ~{~A~^, ~}" name
+                               (mapcar #'edit-op-name *edit-op-registry*)))))
+    (check-op-keys op item)
+    op))
 
 (defun item-failed (index op item condition)
   (bad-argument "edits[~D]~@[ ~A~]~@[ ~S~]: ~A~&Nothing was written.~%"
-                index op (arg-string item "locator") condition))
+                index (and op (edit-op-name op)) (arg-string item "locator") condition))
 
 (defun changed-forms (file)
   "Top-level forms of FILE's new text that an item wrote into, or that its old
@@ -479,7 +550,7 @@ time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
                                      for i from 0
                                      collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
                                                (format nil "~D ~A" i (run-item batch op item args))))))
-                        (if (every (lambda (op) (string= op "new-file")) ops)
+                        (if (every (lambda (op) (string= (edit-op-name op) "new-file")) ops)
                             (run)
                             (indented-for-project #'run (edit-scope-file items args))))))
           (multiple-value-bind (written compile-files) (write-batch batch args)
@@ -489,18 +560,37 @@ time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
       (dolist (file compile-files)
         (write-string (compile-forms (changed-forms file) (batch-file-current file) args) s)))))
 
-(defparameter +edit-item+
-  (input-schema (list "op" "string" nil :required t :enum *edit-ops*)
-                '("path" "string" nil) '("locator" "string" nil) '("code" "string" nil)
-                '("where" "string" nil :enum ("before" "after" "first" "last"))
-                '("head" "string" "wrap")
-                '("direction" "string" "slurp, barf" :enum ("forward" "backward"))
-                '("target_locator" "string" "move") '("target_path" "string" "move")
-                '("target_expected_hash" "string" "move")
-                '("index" "integer" "repair: imbalance")
-                '("symbol" "string" nil) '("package" "string" nil)
-                '("new_name" "string" "rename-symbol")
-                '("expected_hash" "string" nil)))
+(defparameter +edit-arguments+
+  '(("path" "string") ("locator" "string") ("code" "string")
+    ("where" "string" :enum ("before" "after" "first" "last"))
+    ("head" "string")
+    ("direction" "string" :enum ("forward" "backward"))
+    ("target_locator" "string") ("target_path" "string") ("target_expected_hash" "string")
+    ("index" "integer" :note "imbalance")
+    ("symbol" "string") ("package" "string") ("new_name" "string")
+    ("expected_hash" "string"))
+  "Item keys besides op: (name type &key enum note), in schema order.")
+
+(defun ops-taking (key)
+  "Names of the edit ops whose items take KEY."
+  (loop for op in *edit-op-registry*
+        when (member key (edit-op-arguments op) :test #'string=)
+          collect (edit-op-name op)))
+
+(defun edit-item-schema ()
+  "The schema of one edit item, from the op registry: a key only one op takes
+names that op, and its note (the tools/list budget leaves no room for more)."
+  (apply #'input-schema
+         (list "op" "string" nil :required t :enum (mapcar #'edit-op-name *edit-op-registry*))
+         (loop for (name type . options) in +edit-arguments+
+               for ops = (ops-taking name)
+               collect (destructuring-bind (&key enum note) options
+                         (list name type
+                               (and (= (length ops) 1)
+                                    (format nil "~A~@[: ~A~]" (first ops) note))
+                               :enum enum)))))
+
+(defparameter +edit-item+ (edit-item-schema))
 
 (defparameter *edit-call-keys* '("dry_run" "compile" "connection" "verbose" "timeout" "edits")
   "#98: arguments of the edit call itself, which an item does not take.")
@@ -520,6 +610,17 @@ an item argument (or one of its spellings, ARG-NAME-VARIANTS)."
                                    index key)
                      (bad-argument "edits[~D]: unknown key ~A. An item takes ~{~A~^, ~}. Nothing was written.~%"
                                    index key names))))))
+
+(defun check-op-keys (op item)
+  "#158: signal BAD-ARGUMENT for the first key of ITEM that OP does not take,
+naming the ops that take it. Keys go by any of their spellings (ARG-NAME-VARIANTS)."
+  (let ((takes (cons "op" (edit-op-arguments op))))
+    (loop for key being the hash-keys of item
+          for name = (find-if (lambda (n) (member key (arg-name-variants n) :test #'string=))
+                              (mapcar #'first +edit-arguments+))
+          when (and name (not (member name takes :test #'string=)))
+            do (bad-argument "~A belongs to ~{~A~^, ~}, not ~A. ~A takes ~{~A~^, ~}."
+                             key (ops-taking name) (edit-op-name op) (edit-op-name op) (rest takes)))))
 
 (define-tool "edit"
     (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."

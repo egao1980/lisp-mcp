@@ -471,18 +471,36 @@ symlink cannot point outside the root."
         (subseq name (length root))
         name)))
 
+(defparameter *no-repository-file-limit* 2000
+  "#138: a file with neither a repository nor an .asd above it reads the root's
+files only when the root holds at most this many Lisp files; else its own
+directory's.")
+
+(defun asd-directory-p (directory)
+  (and (uiop:directory-files directory "*.asd") t))
+
 (defun project-directory (pathname &key (state *state*))
   "#82: the repository PATHNAME is in: the nearest directory, from PATHNAME's
-up to the root, that holds .git (a directory, or a file in a worktree); the
-root when none does. Edits, locators and source-check read the files there,
-not every file under a root that holds many repositories."
-  (let ((root (state-root state)))
-    (loop for dir = (uiop:pathname-directory-pathname pathname)
-            then (uiop:pathname-parent-directory-pathname dir)
+up to the root, that holds .git (a directory, or a file in a worktree).
+Edits, locators and source-check read the files there, not every file under
+a root that holds many repositories. #138: with no .git below the root, the
+root when it has one; else the nearest directory with an .asd; else the root
+if it holds at most *NO-REPOSITORY-FILE-LIMIT* Lisp files, else PATHNAME's
+own directory (a home-directory root holds thousands)."
+  (let* ((root (state-root state))
+         (own (uiop:pathname-directory-pathname pathname))
+         (system nil))
+    (loop for dir = own then (uiop:pathname-parent-directory-pathname dir)
           while (and (uiop:subpathp dir root) (not (uiop:pathname-equal dir root)))
           when (probe-file (merge-pathnames ".git" dir))
-            return dir
-          finally (return root))))
+            do (return-from project-directory dir)
+          when (and (null system) (asd-directory-p dir))
+            do (setf system dir))
+    (cond ((probe-file (merge-pathnames ".git" root)) root)
+          (system)
+          ((asd-directory-p root) root)
+          ((lisp-files-at-most-p root *no-repository-file-limit* :state state) root)
+          (t own))))
 
 ;;; Connections
 

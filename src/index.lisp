@@ -163,6 +163,20 @@ when its write date changed."
       (walk (uiop:ensure-directory-pathname (or directory (state-root state)))))
     (sort out #'string< :key #'namestring)))
 
+(defun lisp-files-at-most-p (directory limit &key (state *state*))
+  "#138: true when DIRECTORY holds at most LIMIT Lisp files (hidden and
+symlinked directories skipped, as PROJECT-FILES). Stops listing past LIMIT."
+  (let ((index (state-index state))
+        (now (get-universal-time))
+        (count 0))
+    (labels ((walk (dir)
+               (multiple-value-bind (files subdirs) (index-listing index dir now)
+                 (when (> (incf count (length files)) limit)
+                   (return-from lisp-files-at-most-p nil))
+                 (mapc #'walk subdirs))))
+      (walk (uiop:ensure-directory-pathname directory))
+      t)))
+
 ;;; Summaries
 
 (defun hash-vector (table)
