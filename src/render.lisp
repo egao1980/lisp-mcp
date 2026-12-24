@@ -184,6 +184,8 @@ debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhe
 (defun render-eval (result &key quiet)
   "Values, output and result id of RESULT; QUIET trims build noise from the output."
   (cond ((typep result 'repl:debugger-state) (render-debugger result))
+        ;; #80: a restart taken in a compile's debugger returns its compile result
+        ((typep result 'repl:compile-result) (render-compile result))
         ((repl:eval-result-aborted-p result)
          (format nil "Aborted~@[: ~A~]~%" (repl:eval-result-reason result)))
         (t (with-text (s)

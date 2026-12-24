@@ -38,8 +38,12 @@ get the serving thread's values instead.")
              (format s "No connection named ~S; use repl-list, repl-connect or repl-spawn"
                      (connection-name c))
              (alexandria:when-let ((others (unknown-connection-elsewhere c)))
-               (format s ". Session ~{~A~^, ~} ~:[has~;have~] one: repl-connect adopt=~A takes it over"
-                       others (rest others) (connection-name c))))))
+               (if (rest others)
+                   ;; #122: with two or more, adopt needs the session's label
+                   (format s ". Sessions ~{~A~^, ~} have one: repl-connect ~{adopt=~A~^ or ~} takes one over"
+                           others (mapcar (lambda (label) (format nil "~A/~A" label (connection-name c))) others))
+                   (format s ". Session ~A has one: repl-connect adopt=~A takes it over"
+                           (first others) (connection-name c)))))))
 
 (define-condition no-connection (lisp-mcp-error) ()
   (:report "No live image: call repl-spawn (fresh SBCL; or backend python, node, shell, powershell) or repl-connect (running server) first"))

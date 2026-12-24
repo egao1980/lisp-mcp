@@ -227,3 +227,26 @@ the steps that showed a view not their own (OTHER's, or none)."
                                                  :prefix "py")))))))
       (ok (= 8 (length (remove-duplicates names :test #'string=))) (format nil "~{~A~^ ~}" names))
       (ok (= 8 (length (lisp-mcp::connections-snapshot)))))))
+
+(deftest indentation-rebuilds-beside-readers
+  ;; #125: a rebuild of the indentation table (a source call after a macro
+  ;; changed) beside calls that read it: no unsafe hash-table use
+  (with-project (root)
+    (write-project-file root "src/demo.lisp" *demo*)
+    (call "source-read" "path" "src/demo.lisp" "locator" "(defun frob ___)")
+    (let* ((state (lisp-mcp::server-state *server*))
+           (file (merge-pathnames "src/demo.lisp" root))
+           (errors (call-on-threads
+                    (loop for i below 8
+                          collect (let ((i i))
+                                    (lambda ()
+                                      (let ((lisp-mcp::*state* state))
+                                        (handler-case
+                                            (dotimes (k 200)
+                                              (if (evenp i)
+                                                  (progn
+                                                    (setf (lisp-mcp::cache-indentation-generation (lisp-mcp::state-cache)) nil)
+                                                    (lisp-mcp::ensure-project-indentation file))
+                                                  (lisp-source-protocol:operator-indentation "WITH-FOO")))
+                                          (error (e) (princ-to-string e))))))))))
+      (ok (every #'null errors) (format nil "~{~A~^; ~}" (remove nil errors))))))

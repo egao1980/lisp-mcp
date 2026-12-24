@@ -137,6 +137,35 @@
             (http-server-protocol:stop server))
           (bt2:join-thread thread))))))
 
+;;; #116: Ctrl-C (SIGINT) stops MAIN over http on every Lisp process-protocol
+;;; covers: the child serves, gets SIGINT and exits.
+#-windows
+(deftest http-main-stops-on-sigint
+  (if (not (process-protocol:user-interrupt-supported-p))
+      (skip "process-protocol has no user interrupt on this Lisp")
+      (with-project (root)
+        (let* ((port (free-port))
+               (command (server-child-command root "--transport" "http" "--port" (princ-to-string port) "--no-token")))
+          (if (null command)
+              (skip "this Lisp cannot start itself (current-lisp-command)")
+              (let* ((process-protocol:*process-backend* (or process-protocol:*process-backend*
+                                                             (process-backend-uiop:use-uiop-process-backend)))
+                     (log (merge-pathnames "server-stderr.log" root))
+                     (p (process-protocol:launch command :directory root :output log :error-output log)))
+                (unwind-protect
+                     (progn
+                       (ok (loop repeat 1200
+                                 thereis (search "serverInfo" (ignore-errors (raw-http-post port (legacy-initialize 1))))
+                                 do (sleep 0.1))
+                           "the child serves over http")
+                       (process-protocol:run (list "kill" "-INT" (princ-to-string (process-protocol:pid p))))
+                       (ok (loop repeat 200
+                                 unless (process-protocol:alive-p p) return t
+                                 do (sleep 0.1))
+                           (format nil "the child exits on SIGINT; log:~%~A" (log-tail log))))
+                  (when (process-protocol:alive-p p)
+                    (process-protocol:kill p :force t)))))))))
+
 (deftest exception-ports-reset
   ;; #27: MAIN clears inherited Mach exception ports (SBCL on macOS only)
   (ok (eq #+(and sbcl darwin) t #-(and sbcl darwin) nil
