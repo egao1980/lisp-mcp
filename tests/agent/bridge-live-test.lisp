@@ -39,7 +39,7 @@ returns them, oldest first."
   (multiple-value-bind (callback seen) (make-recorder)
     (with-tools (tools root :on-image-event callback) '()
       (let ((name (format nil "~A-1" backend)))
-        (ok (has "SBCL" (tool tools "repl-spawn" "backend" backend)))
+        (ok (has "common-lisp " (tool tools "repl-spawn" "backend" backend)))
         (ok (has "=> :STARTED" (tool tools "repl-eval" "code" +background-error+))
             "the eval itself returns: the debugger is in another thread")
         (ok (wait-until (lambda () (lisp-tools-pending-events tools))) "the event is queued")

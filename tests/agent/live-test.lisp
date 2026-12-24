@@ -9,7 +9,7 @@
 (deftest-parametrize live-eval-debugger-restarts
     ((backend) :ids ("swank" "slynk") ("swank") ("slynk"))
   (with-tools (tools root) `(("demo.lisp" ,+demo+))
-    (ok (has "SBCL" (tool tools "repl-spawn" "backend" backend)))
+    (ok (has "common-lisp " (tool tools "repl-spawn" "backend" backend)))
     (let ((info (lisp-tools-connection-info tools)))
       ;; #46: the connection's own words, no text to parse
       (ok (eq :common-lisp (getf info :language)))
@@ -91,7 +91,7 @@
   (if (not (nth-value 1 (repl-protocol::find-program repl:*cl-repo-program*)))
       (skip "cl-repo is not on PATH")
       (with-tools (tools root) `(("lisp-mcp-probe.asd" ,+probe-asd+) ("probe.lisp" ,+probe-lisp+))
-        (ok (has "SBCL" (tool tools "repl-spawn")))
+        (ok (has "common-lisp " (tool tools "repl-spawn")))
         (let ((load (tool tools "repl-load-system" "system" "lisp-mcp-probe")))
           (ng (has "DEBUGGER" load) (format nil "repl-load-system: ~a" load)))
         (ok (has "=> (0 1 2)" (tool tools "repl-eval" "code" "(lisp-mcp-probe::answer)"))
