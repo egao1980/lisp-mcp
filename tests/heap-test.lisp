@@ -65,3 +65,38 @@
              (macro-files (lisp-mcp::indentation-sources (lisp-mcp::index-scope root))))
         (ok (< (length macro-files) 20)
             (format nil "parsed ~D macro files of 40" (length macro-files)))))))
+
+(deftest heap-guard-stops-a-consing-call
+  ;; #139: a call that keeps consing is stopped with a tool error before the
+  ;; heap is full, and the next call runs. The limit is set 200 MB above what
+  ;; is in use now (globally: the guard runs in the finalizer thread); the call
+  ;; gives up on its own at 800 MB, so a broken guard fails the test instead
+  ;; of the image.
+  #+sbcl
+  (let ((retained 0)
+        (old lisp-mcp::*heap-limit-fraction*))
+    (sb-ext:gc :full t)
+    (setf lisp-mcp::*heap-limit-fraction*
+          (/ (+ (sb-kernel:dynamic-usage) (* 200 (expt 2 20))) (sb-ext:dynamic-space-size)))
+    (unwind-protect
+         (let* ((handler (lisp-mcp::capability-handler
+                          "cons-a-lot"
+                          (lambda (args)
+                            (declare (ignore args))
+                            (let ((keep '()))
+                              (loop while (< retained (* 800 (expt 2 20)))
+                                    do (push (make-array 100000 :element-type '(unsigned-byte 64)) keep)
+                                       (incf retained (* 8 100000)))
+                              (length keep)))))
+                (error (handler-case (progn (funcall handler nil) nil)
+                         (lisp-mcp::resource-exhausted (e) e))))
+           (ok error (format nil "stopped after ~D MB" (round retained (expt 2 20))))
+           (ok (< retained (* 800 (expt 2 20))) "before its own bound")
+           (ok (typep (and error (lisp-mcp::resource-exhausted-cause error)) 'lisp-mcp::heap-limit-reached))
+           (ok (search "to keep the server up" (princ-to-string error)) (princ-to-string error)))
+      (setf lisp-mcp::*heap-limit-fraction* old))
+    (sb-ext:gc :full t)
+    (ok (equal "ok" (funcall (lisp-mcp::capability-handler "after" (lambda (args) (declare (ignore args)) "ok")) nil))
+        "the next call runs")
+    (ok (zerop (hash-table-count lisp-mcp::*running-calls*)) "no call left counted"))
+  #-sbcl (skip "the heap guard is SBCL only"))

@@ -44,6 +44,8 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 
 **Stack or heap exhausted (0.17.0, #82).** A tool that exhausts the stack (deeply nested input) or the heap returns a tool error (`edit stopped: Control stack exhausted …`). Before, the `STORAGE-CONDITION`, which is no `ERROR`, ended the server.
 
+**Heap guard (0.26.0, [#139](https://github.com/egao1980/lisp-mcp/issues/139)).** SBCL cannot recover when the heap runs out inside a GC, so a call that kept consing still ended the server and every session's images. After each GC that leaves the heap above `*heap-limit-fraction*` (0.75) of the dynamic space, every running tool call is stopped with a tool error (`… stopped: the heap held N MB after a GC, over the M MB limit …`); unwinding frees what it held, and the next call runs.
+
 Claude Code:
 
 ```bash
