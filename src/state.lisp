@@ -103,24 +103,24 @@ get the serving thread's values instead.")
 ;;; Tool groups: a server can offer a subset, so one binary runs as a
 ;;; static code server and a live image server.
 
-(defparameter *tool-groups* '(:source :edit :output :repl :debug :inspect :jobs)
+(defparameter *tool-groups* '(:source :edit :output :repl :debug :inspect :ui :jobs)
   "Every tool group, in catalog order.")
 
-(defparameter *image-groups* '(:repl :debug :inspect :jobs)
+(defparameter *image-groups* '(:repl :debug :inspect :ui :jobs)
   "Groups that work on a live image; image resources, notifications and the
 image arguments of source and edit tools come with them.")
 
 (defparameter *tool-presets*
-  '(("all" :source :edit :output :repl :debug :inspect :jobs)
+  '(("all" :source :edit :output :repl :debug :inspect :ui :jobs)
     ("code" :source :edit :output)
-    ("image" :repl :debug :inspect :jobs :output))
+    ("image" :repl :debug :inspect :ui :jobs :output))
   "Names for common --tools selections.")
 
 (defun tool-group (name)
   "Group of tool NAME, from its prefix (the edit group's one tool is edit)."
   (loop for (prefix . group) in '(("source-" . :source) ("edit" . :edit) ("output-" . :output)
                                   ("repl-" . :repl) ("debug-" . :debug) ("inspect" . :inspect)
-                                  ("job-" . :jobs))
+                                  ("ui-" . :ui) ("job-" . :jobs))
         when (alexandria:starts-with-subseq prefix name) return group
         finally (error "Tool ~A has no group prefix" name)))
 
@@ -240,7 +240,12 @@ they get log messages: a client that did not ask prints them in its console.")
   (visibility nil)
   (root nil)
   (ended nil)
-  (last-seen (get-universal-time)))
+  (last-seen (get-universal-time))
+  ;; 0.25.0 (#148): clientInfo.name of the session's initialize (the caller the
+  ;; ui tools bind as stack-ui:*ui-agent*), and the lisp-ui:// URIs a watcher
+  ;; thread of this session polls
+  (client-name nil)
+  (ui-watches '()))
 
 (defvar *space* nil
   "#118: the SESSION-SPACE an image listener or a job worker acts for; NIL in a

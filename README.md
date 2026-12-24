@@ -81,7 +81,7 @@ lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/st
 
 ## Tool groups
 
-`--tools GROUPS` (or `LISP_MCP_TOOLS`) picks what a server offers: a comma list of `source`, `edit`, `output`, `repl`, `debug`, `inspect`, `jobs`, or the presets `code` (= `source,edit,output`), `image` (= `repl,debug,inspect,jobs,output`) and `all` (the default). The server instructions cover only the groups that are on. The image resources (`repl://…`) and the image log messages come with the image groups, `lisp-source://` with `source`, `lisp-output://` with `output`. Without an image group, the image arguments of the source and edit tools (`live`, `compile`, `connection`) are left out of their schemas.
+`--tools GROUPS` (or `LISP_MCP_TOOLS`) picks what a server offers: a comma list of `source`, `edit`, `output`, `repl`, `debug`, `inspect`, `ui`, `jobs`, or the presets `code` (= `source,edit,output`), `image` (= `repl,debug,inspect,ui,jobs,output`) and `all` (the default). The server instructions cover only the groups that are on. The image resources (`repl://…`) and the image log messages come with the image groups, `lisp-ui://` with `ui` (0.25.0), `lisp-source://` with `source`, `lisp-output://` with `output`. Without an image group, the image arguments of the source and edit tools (`live`, `compile`, `connection`) are left out of their schemas.
 
 One binary then runs as two servers. An agent that loads only the static tools does not pay for the image ones:
 
@@ -93,7 +93,7 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (`--tool-list all`, or with a Lisp image connected; with no connection only the tools that need none are listed, see [Which tools are listed](#which-tools-are-listed-0140)) (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 19.4 KB for all 57 tools (0.25.0: the six `ui` tools add 2.5 KB; 0.24: 16.5 KB for 51) (`--tool-list all`, or with a Lisp image connected that has ui-protocol loaded; with no connection only the tools that need none are listed, see [Which tools are listed](#which-tools-are-listed-0140)) (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
@@ -104,6 +104,7 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 - **repl:** `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `repl-interrupt`, `repl-output`, `repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-macroexpand`, `repl-xref`, `repl-find-definitions`, `repl-threads`, `repl-trace`, `repl-channel-open`, `repl-channel-list`, `repl-channel-close`
 - **debugger:** `debug-state`, `debug-backtrace`, `debug-frame-locals`, `debug-frame-source`, `debug-eval-in-frame`, `debug-step`, `debug-invoke-restart`, `debug-return-from-frame`, `debug-restart-frame`
 - **inspector:** `inspect`, `inspect-part`, `inspect-action`, `inspect-back`, `inspect-condition`, `inspect-frame-var`, `inspect-history`
+- **ui** (0.25.0): `ui-list`, `ui-tree`, `ui-find`, `ui-act`, `ui-wait`, `ui-capture`: see [UI tools](#ui-tools-0250-148)
 - **output:** `output-read`
 - **jobs:** `job-list`, `job-status`, `job-wait`, `job-cancel`
 
@@ -205,17 +206,17 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 
 `tools/list` shows a tool when some live connection can run it ([#43](https://github.com/egao1980/lisp-mcp/issues/43)).
 
-- **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`.
-- **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool). Two connections with half each do not count.
+- **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`. 0.25.0 adds `needs-image` (what a tool needs of the image itself: the `ui` tools need `ui-protocol`, `ui-capture` also a run that can capture) and, per connection, `image-has` (what the image answered when the server last asked it; see [UI tools](#ui-tools-0250-148)).
+- **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool; and its image has what the tool needs of it). Two connections with half each do not count.
 - **No connection** (`live`): the 16 tools that need none: `source-*`, `edit`, `output-read`, `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `job-*`.
 - **Changes.** `repl-spawn`, `repl-connect` and `repl-disconnect` update the facts. When the listed tools change, the server sends `notifications/tools/list_changed` (the `tools.listChanged` capability is declared).
 - **Dead images (0.14.2).** An image that exits or drops its socket loses its facts at once, so its tools leave the list (with `list_changed`). Swank and Slynk say so through repl-protocol 0.6.0's `:closed` event; for any backend, a call that fails with `repl-connection-error` on a closed connection does the same. The connection stays in `repl-list` as `DEAD: <reason>` until `repl-disconnect` removes it.
-- **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`).
+- **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`). For a `ui` tool: `ui-list is hidden: it needs eval, ui-protocol, a Common Lisp image.` and `slynk-1: no ui-protocol 0.3.0 or newer loaded`.
 - **A hidden tool can still be called** (clients cache lists). It answers as before: the capability error, or "No live image".
 - **`--tool-list MODE`** (or `LISP_MCP_TOOL_LIST`): `all` (every tool always; the executable's default since 0.17.0), `live`, `all-until-connected` (every tool until the first connection, then as `live`). `make-lisp-mcp-server` and `make-lisp-tools` take `:tool-list` (default `live`).
 - **Why `all` for the executable (0.17.0, [#82](https://github.com/egao1980/lisp-mcp/issues/82), [#83](https://github.com/egao1980/lisp-mcp/issues/83)).** Claude Code tells its agents that tools which leave the list are gone (`mcp__lisp-image__* no longer available`): after the last image disconnected, agents took the server for dropped. And a running subagent does not get tools that `list_changed` adds, so after its own `repl-spawn` it never saw `repl-eval`. With `all`, a tool no connection can run answers with a tool error (`No live image: call repl-spawn …`, or the capability it lacks). Pass `--tool-list live` for a client that honours `list_changed`.
 - **The agent tool source** (`lisp-mcp/agent`) lists the same way: `list-agent-tools` gives the tools `tools/list` would show, at each step; `tool-executable-p` still covers every offered tool.
-- **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
+- **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules; 0.25.0: 114 facts, 12 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
 
 ## UI tools (0.25.0, [#148](https://github.com/egao1980/lisp-mcp/issues/148))
 

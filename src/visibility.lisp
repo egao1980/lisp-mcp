@@ -18,15 +18,38 @@
 ;;;   (language N LANG)        CONNECTION-INFO-LANGUAGE of N
 ;;;   (tool-list MODE)         the server's --tool-list
 
+;;; 0.25.0 (#148): what a tool needs of the image itself, past the runtime's
+;;; capabilities. The ui tools need ui-protocol's agent access loaded, and
+;;; ui-capture a live run whose backend captures. PROBE-UI asks the image and
+;;; NOTE-IMAGE-FEATURES swaps the facts.
+;;;   (needs-image T F)        tool T needs feature F of the image (*TOOL-IMAGE-NEEDS*)
+;;;   (image-has N F)          the image of connection N has F now
+
+(defparameter *tool-image-needs*
+  '(("ui-list" :ui-protocol) ("ui-tree" :ui-protocol) ("ui-find" :ui-protocol)
+    ("ui-act" :ui-protocol) ("ui-wait" :ui-protocol)
+    ("ui-capture" :ui-protocol :ui-capture))
+  "0.25.0 (#148): (tool feature …), the image features a tool needs: the
+NEEDS-IMAGE facts.")
+
+(defparameter *image-feature-words*
+  '((:ui-protocol "ui-protocol" "no ui-protocol 0.3.0 or newer loaded")
+    (:ui-capture "a UI run that can capture" "no live ui-protocol run whose backend has :capture"))
+  "(feature need lack): the words repl-list uses for an image feature a tool
+needs and for a connection that lacks it.")
+
 (defparameter *visibility-rules*
   (list
    ;; a tool that needs nothing of a connection is always listed
    (logic:rule (gated ?tool) :- (needs ?tool ?cap))
    (logic:rule (gated ?tool) :- (lisp-only ?tool))
+   (logic:rule (gated ?tool) :- (needs-image ?tool ?feature))
    (logic:rule (visible ?tool) :- (tool ?tool) (not (gated ?tool)))
    ;; any other one when one connection has all it needs
    (logic:rule (lacks ?tool ?conn) :- (needs ?tool ?cap) (connection ?conn) (not (capability ?conn ?cap)))
    (logic:rule (lacks ?tool ?conn) :- (lisp-only ?tool) (connection ?conn) (not (language ?conn :common-lisp)))
+   ;; 0.25.0 (#148): and its image has what the tool needs of it
+   (logic:rule (lacks ?tool ?conn) :- (needs-image ?tool ?feature) (connection ?conn) (not (image-has ?conn ?feature)))
    (logic:rule (runs-on ?tool ?conn) :- (tool ?tool) (connection ?conn) (not (lacks ?tool ?conn)))
    (logic:rule (visible ?tool) :- (runs-on ?tool ?conn))
    ;; the tool-list modes
@@ -50,7 +73,9 @@
         when (group-on-p (tool-group name) :state state)
           nconc (list* `(tool ,name)
                        (append (mapcar (lambda (cap) `(needs ,name ,cap)) (tool-capabilities name))
-                               (and (second (gethash name *tool-needs*)) `((lisp-only ,name)))))))
+                               (and (second (gethash name *tool-needs*)) `((lisp-only ,name)))
+                               (mapcar (lambda (feature) `(needs-image ,name ,feature))
+                                       (rest (assoc name *tool-image-needs* :test #'string=)))))))
 
 (defun connection-facts (name conn &key (state *state*))
   "Facts of connection NAME (CONN): its capabilities and language. Asks the
@@ -77,24 +102,50 @@ is :UNKNOWN."
   (alexandria:when-let ((server (state-server state)))
     (mcp:notify-tools-list-changed server)))
 
+(defun replace-connection-facts (name compute &key (state *state*))
+  "Under STATE's visibility lock, replace the facts of connection NAME with
+what COMPUTE gives for (old-facts present-p): (values new-facts keep-p); with
+KEEP-P false NAME has no facts any more. When that changes the listed tools,
+the client is told. → true then."
+  (let ((changed nil))
+    (bt2:with-lock-held ((state-visibility-lock state))
+      (let ((program (visibility-program :state state))) ; from the facts before this change
+        (multiple-value-bind (old present) (gethash name (state-connection-facts state))
+          (multiple-value-bind (new keep) (funcall compute old present)
+            (if keep
+                (setf (gethash name (state-connection-facts state)) new)
+                (remhash name (state-connection-facts state)))
+            (let ((delta (logic:update program
+                                       :assert (set-difference new old :test #'equal)
+                                       :retract (set-difference old new :test #'equal))))
+              (setf changed (some (lambda (fact) (eq (first fact) 'visible))
+                                  (append (logic:delta-added delta) (logic:delta-removed delta)))))))))
+    (when changed (tools-list-changed state))
+    changed))
+
 (defun note-connection (name conn &key (state *state*))
   "Connection NAME is now CONN (NIL: it went away): its facts replace the old
 ones. When that changes the listed tools, the client is told. → true then."
-  (let ((new (and conn (connection-facts name conn :state state)))
-        (changed nil))
-    (bt2:with-lock-held ((state-visibility-lock state))
-      (let ((program (visibility-program :state state)) ; from the facts before this change
-            (old (gethash name (state-connection-facts state))))
-        (if conn
-            (setf (gethash name (state-connection-facts state)) new)
-            (remhash name (state-connection-facts state)))
-        (let ((delta (logic:update program
-                                   :assert (set-difference new old :test #'equal)
-                                   :retract (set-difference old new :test #'equal))))
-          (setf changed (some (lambda (fact) (eq (first fact) 'visible))
-                              (append (logic:delta-added delta) (logic:delta-removed delta)))))))
-    (when changed (tools-list-changed state))
-    changed))
+  (let ((new (and conn (connection-facts name conn :state state))))
+    (replace-connection-facts name
+                              (lambda (old present)
+                                (declare (ignore old present))
+                                (values new (and conn t)))
+                              :state state)))
+
+(defun note-image-features (name features &key (state *state*))
+  "0.25.0 (#148): the image of connection NAME has FEATURES now (keywords of
+*TOOL-IMAGE-NEEDS*): its IMAGE-HAS facts are replaced. Nothing for a name
+with no facts (it disconnected or died meanwhile). → true when the listed
+tools changed; the client is told then."
+  (replace-connection-facts name
+                            (lambda (old present)
+                              (values (and present
+                                           (append (remove 'image-has old :key #'first)
+                                                   (mapcar (lambda (feature) `(image-has ,name ,feature))
+                                                           features)))
+                                      present))
+                            :state state))
 
 ;;; 0.14.2 (#66): a connection the image ended (it exited, its socket closed)
 ;;; stays registered, marked dead, until repl-disconnect; its facts go at once,
@@ -163,9 +214,12 @@ drop its visibility facts. Once: NIL when NAME is no longer CONN
 (defun lack-reason (proof)
   "Words for PROOF of (lacks T N): the fact N does not have."
   (let ((missing (first (logic:proof-negated proof))))
-    (if (eq (first missing) 'capability)
-        (format nil "no ~(~A~)" (third missing))
-        "not a Common Lisp image")))
+    (case (first missing)
+      (capability (format nil "no ~(~A~)" (third missing)))
+      ;; 0.25.0 (#148)
+      (image-has (or (third (assoc (third missing) *image-feature-words*))
+                     (format nil "no ~(~A~)" (third missing))))
+      (t "not a Common Lisp image"))))
 
 (defun tool-visibility-text (name &key (state *state*))
   "Why tool NAME is listed or hidden on STATE's server, from the visibility
@@ -180,6 +234,11 @@ program's proof (listed) or the proofs of what each connection lacks (hidden)."
               (if (typep why 'logic:proof)
                   (format nil "~A is listed: ~A.~%" name (listed-reason why))
                   (let ((needs (append (mapcar #'string-downcase (answers `(needs ,name ?cap) '?cap))
+                                       ;; 0.25.0 (#148)
+                                       (mapcar (lambda (feature)
+                                                 (or (second (assoc feature *image-feature-words*))
+                                                     (string-downcase feature)))
+                                               (answers `(needs-image ,name ?feature) '?feature))
                                        (and (logic:holds-p program `(lisp-only ,name)) '("a Common Lisp image"))))
                         (connections (answers '(connection ?conn) '?conn)))
                     (with-output-to-string (s)
