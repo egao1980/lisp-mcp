@@ -473,7 +473,7 @@ from ROOT."
           ;; tree), so the child is told the directory of every system loaded
           ;; here, and of the Swank and Slynk its images load. They come first:
           ;; the child gets the same copies.
-          (let* ((registry asdf/source-registry:*source-registry-parameter*)
+          (let* ((registry asdf:*source-registry-parameter*)
                  (directories
                    (remove-duplicates
                     (loop for name in (append (asdf:already-loaded-systems) '("swank" "slynk"))
@@ -490,7 +490,7 @@ from ROOT."
           ;; Translations that name a function of this image's tooling (cl-repo's
           ;; fasl key) cannot be read by the child: it then compiles into
           ;; ASDF's default cache.
-          (alexandria:when-let ((translations asdf::*output-translations-parameter*))
+          (alexandria:when-let ((translations asdf:*output-translations-parameter*))
             (when (fresh-image-form-p translations)
               (format out "(asdf:initialize-output-translations '~S)~%" translations)))
           ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
