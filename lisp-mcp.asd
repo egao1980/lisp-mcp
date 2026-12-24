@@ -11,7 +11,7 @@
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.1")
                (:version "repl-backend-slynk" "0.3.1")
-               (:version "process-protocol" "0.6.0")
+               (:version "process-protocol" "0.8.0")
                (:version "process-backend-uiop" "0.3.7")
                (:version "mcp-protocol" "0.9.0")
                (:version "mcp-backend-stdio" "0.4.0")

@@ -25,7 +25,8 @@
        (handler-case
            (loop while (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "RUNNING-P" server)
                  do (sleep poll))
-         #+sbcl (sb-sys:interactive-interrupt () nil))
+         ;; #116: Ctrl-C on every Lisp process-protocol supports
+         (process-protocol:user-interrupt () nil))
     (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "STOP" server)
     (setf *http-server* nil))
   nil)
