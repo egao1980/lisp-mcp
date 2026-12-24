@@ -106,14 +106,23 @@ other runtimes run CODE again."
         (view-or-gone (repl:repl-inspect-part conn index)))
       (set-inspector-owner conn handle))))
 
+(defun image-wide-inspector-p (conn)
+  "#111: Swank keeps one inspector for the whole image (Slynk one per
+connection), so another connection to it, of this server or another, may have
+moved the view since this server saw it."
+  (typep conn 'repl-backend-swank:swank-connection))
+
 (defun call-in-inspector (conn id function)
   "FUNCTION (handle or NIL → result) under CONN's turn, on the view of handle
 ID (built again when another handle moved the inspector), or on the current
-view when ID is NIL (then the handle is the current owner)."
+view when ID is NIL (then the handle is the current owner). #111: on an
+image-wide inspector (Swank) a replayable handle's view is always built again:
+this server cannot see what other connections did."
   (repl:with-repl-turn (conn)
     (if id
         (let ((handle (find-inspector-handle id conn)))
-          (unless (eq (inspector-owner conn) handle)
+          (unless (and (eq (inspector-owner conn) handle)
+                       (not (and (image-wide-inspector-p conn) (inspector-handle-replayable handle))))
             (restore-inspector handle))
           (funcall function handle))
         (funcall function (inspector-owner conn)))))

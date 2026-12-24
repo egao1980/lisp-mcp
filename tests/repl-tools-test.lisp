@@ -160,6 +160,25 @@
              (ok (search "needs the capability trace-all, which swank-1 (common-lisp) does not have" text))))
       (call "repl-disconnect"))))
 
+(deftest inspector-handles-on-one-swank-image-from-two-connections
+  ;; #111: Swank keeps one inspector for the whole image, so a second
+  ;; connection (another server, or another connection of this one) moved the
+  ;; view a handle saw: inspect-part on it took the other object's part
+  (with-project (root)
+    (call "repl-spawn" "backend" "swank")
+    (unwind-protect
+         (let* ((port (parse-integer (call "repl-eval" "code" "(swank:create-server :port 0 :dont-close t)")
+                                     :start 3 :junk-allowed t)))
+           (ok (search "second" (call "repl-connect" "backend" "swank" "port" port "name" "second")))
+           (let* ((alpha (call "inspect" "connection" "swank-1" "code" "(list :alpha (vector :alpha-inner))"))
+                  (handle (subseq alpha (+ (search "[inspector " alpha) 11) (search "]" alpha :start2 (search "[inspector " alpha)))))
+             (call "inspect" "connection" "second" "code" "(list :bravo :bravo2 (vector :bravo-inner))")
+             (let ((part (call "inspect-part" "connection" "swank-1" "inspector" handle "index" 2)))
+               (ok (search "ALPHA-INNER" part :test #'char-equal) part)
+               (ok (not (search "BRAVO" part :test #'char-equal)) "not the other connection's view"))))
+      (call "repl-disconnect" "connection" "second" "kill" nil)
+      (call "repl-disconnect" "connection" "swank-1"))))
+
 (defun wait-for (predicate &key (seconds 10))
   (loop repeat (* seconds 20)
         when (funcall predicate) return t
