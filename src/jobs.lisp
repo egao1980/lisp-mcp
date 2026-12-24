@@ -83,8 +83,8 @@ its default in seconds.")
   (bt2:with-lock-held ((state-lock state))
     (or (find (string-trim " " id) (state-jobs state) :key #'job-id :test #'string-equal)
         (error 'unknown-job
-               :message (format nil "No job ~S. Jobs: ~:[none~;~:*~{~A~^, ~}~]"
-                                id (mapcar #'job-id (state-jobs state)))))))
+               :format-control "No job ~S. Jobs: ~:[none~;~:*~{~A~^, ~}~]"
+               :format-arguments (list id (mapcar #'job-id (state-jobs state)))))))
 
 (defun running-text (job)
   (format nil "Still running as job ~A (~D s); do not start another copy while it is running; the result is reported when done (or call job-status / job-wait).~%"
@@ -287,7 +287,7 @@ with the same tool and arguments is not started again."
     (cond ((not (job-running-p job))
            (format nil "Job ~A is not running (~(~A~))~%" (job-id job) (job-state job)))
           ((null (job-connection job))
-           (error 'bad-argument :message (format nil "Job ~A has no connection to interrupt" (job-id job))))
+           (bad-argument "Job ~A has no connection to interrupt" (job-id job)))
           (t (handler-case (repl:repl-interrupt (job-connection job) :thread (job-interrupt-thread job))
                ;; 0.8.0: a runtime without interrupt (plain sh); name the job's own connection
                (repl:repl-not-supported (e)

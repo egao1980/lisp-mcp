@@ -100,19 +100,14 @@ LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
   (check-type mode (member :full :observe))
   (let ((dir (probe-file (uiop:ensure-directory-pathname root))))
     (unless (and dir (uiop:directory-pathname-p dir))
-      (error 'lm::bad-argument
-             :message (format nil "lisp-tools root ~A is not an existing directory" root)))
+      (lm::bad-argument "lisp-tools root ~A is not an existing directory" root))
     (let* ((state (lm::make-state :root dir :tool-groups groups :tool-list tool-list)) ; unknown group → BAD-ARGUMENT
            (catalog (%catalog state)))
       (unless (or (eq tools :all) (listp tools))
-        (error 'lm::bad-argument
-               :message (format nil "lisp-tools :tools must be :ALL or a list of tool names, not ~S"
-                                tools)))
+        (lm::bad-argument "lisp-tools :tools must be :ALL or a list of tool names, not ~S" tools))
       (dolist (name (if (eq tools :all) '() tools))
         (unless (member name catalog :test #'equal)
-          (error 'lm::bad-argument
-                 :message (format nil "Unknown tool ~S for groups ~{~(~A~)~^, ~}"
-                                  name (lm::state-tool-groups state)))))
+          (lm::bad-argument "Unknown tool ~S for groups ~{~(~A~)~^, ~}" name (lm::state-tool-groups state))))
       ;; repl-spawn starts images through process-protocol, as the MCP server does
       (process-backend-uiop:use-uiop-process-backend)
       (let ((source

@@ -68,8 +68,7 @@ it is older than FLOOR (a version string)."
 (defun backend-entry (name)
   "The *BACKENDS* entry of the `backend` value NAME (default *DEFAULT-BACKEND*)."
   (or (assoc (or name *default-backend*) *backends* :test #'string-equal)
-      (error 'bad-argument :message (format nil "Unknown backend ~A (~{~A~^, ~})"
-                                            name (mapcar #'first *backends*)))))
+      (bad-argument "Unknown backend ~A (~{~A~^, ~})" name (mapcar #'first *backends*))))
 
 (defun backend-named (name &rest initargs)
   "A repl-protocol backend for the `backend` value NAME (default
@@ -167,8 +166,7 @@ symlinks resolved (RESOLVE-PROJECT-PATH)."
                        (concatenate 'string directory "/")))
              (path (resolve-project-path name :must-exist nil)))
         (or (uiop:directory-exists-p path)
-            (error 'bad-argument
-                   :message (format nil "No such directory under the root: ~A" directory))))))
+            (bad-argument "No such directory under the root: ~A" directory)))))
 
 (defun spawn-command (string directory)
   "The argv list of the repl-spawn `command` STRING: cl-stack-pathlib's
@@ -194,8 +192,7 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                                  :directory root))
       (:program (repl:repl-spawn (if program (backend-named name :program program) (backend-named name))
                                  :directory root))
-      ((nil) (error 'bad-argument
-                    :message (format nil "Backend ~A is attach only: use repl-connect with url" name))))))
+      ((nil) (bad-argument "Backend ~A is attach only: use repl-connect with url" name)))))
 
 (define-tool "repl-spawn"
     (args :description "Start a fresh session and connect: an SBCL image (Swank or Slynk), Python, Node.js, a shell or PowerShell."
@@ -237,12 +234,11 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                            (and token (list :token token))
                            (and url (list :url url)))))
         (unless (or port url)
-          (error 'bad-argument :message "Give port (swank, slynk, python, powershell), url (node, page) or adopt (another session's connection)"))
+          (bad-argument "Give port (swank, slynk, python, powershell), url (node, page) or adopt (another session's connection)"))
         (let ((c (handler-case (apply #'repl:repl-connect (backend-named backend-name) keys)
                    ;; no session exists yet, so there is no capability list to show
                    (repl:repl-not-supported ()
-                     (error 'bad-argument
-                            :message (format nil "Backend ~A has no attach form: use repl-spawn" backend-name))))))
+                     (bad-argument "Backend ~A has no attach form: use repl-spawn" backend-name)))))
           (multiple-value-bind (c name) (add-connection (arg-string args "name") c :prefix "attached")
             (render-connection name c))))))
 
@@ -403,9 +399,8 @@ of the source tree."
         (let* ((file (resolve-project-path (require-arg args "path")))
                (name (relative-name file)))
           (when locator
-            (error 'bad-argument
-                   :message (format nil "A locator names a Lisp form; ~A is a ~(~A~) session: omit locator (the whole file is checked and loaded)"
-                                    (registered-name c) (connection-language c))))
+            (bad-argument "A locator names a Lisp form; ~A is a ~(~A~) session: omit locator (the whole file is checked and loaded)"
+                          (registered-name c) (connection-language c)))
           (progress 0 1 "Compiling ~A" name)
           (prog1 (render-compile (repl:repl-compile-file c file :load t) :label name)
             (progress 1 1 "Compiled ~A" name))))))
@@ -477,7 +472,7 @@ of the source tree."
                   +symbol+ +package+ +context+ +connection+)
   (let ((type (find (require-arg args "type") '(:calls :references :binds :sets :macroexpands :specializes)
                     :key #'symbol-name :test #'string-equal)))
-    (unless type (error 'bad-argument :message "Unknown xref type"))
+    (unless type (bad-argument "Unknown xref type"))
     (render-xrefs (apply #'repl:repl-xref (conn args) type (require-arg args "symbol") (context-keys args)))))
 
 (define-tool "repl-find-definitions" (args :description "Source locations of a symbol's definitions, from the image." :needs (repl:repl-find-definitions))
@@ -560,7 +555,7 @@ of the source tree."
                         (repl:debugger-state-thread level)))
               (with-trace args (render-eval result))))
       (repl:repl-invalid-restart (e)
-        (error 'bad-argument :message (princ-to-string e))))))
+        (bad-argument "~A" e)))))
 
 (define-tool "debug-step"
     (args :description "Step from a frame: into, next or out (code with (debug 3), entered with step)."
@@ -616,7 +611,7 @@ of the source tree."
                   (index (arg-int args "index" 0)))
               (lambda () (repl:repl-inspect-result c result index))))
            ((arg-string args "code") (inspect-code-root c (arg-string args "code") (context-keys args)))
-           (t (error 'bad-argument :message "Give code or result"))))))
+           (t (bad-argument "Give code or result"))))))
 
 (define-tool "inspect-part" (args :description "Inspect part n of the current inspector view." :needs (repl:repl-inspect-part))
     (input-schema '("index" "integer" nil :required t) +inspector+ +connection+)

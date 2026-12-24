@@ -69,13 +69,11 @@ other form is a BAD-ARGUMENT that says which forms are taken."
                  (digest (string-downcase hash)))
              (let ((actual (file-sha256 path)))
                (unless (string= digest actual)
-                 (error 'bad-argument
-                        :message (stale-hint parsed name node args
-                                             :kind "whole-file sha256" :actual actual :expected hash)))
+                 (bad-argument "~A" (stale-hint parsed name node args
+                                                :kind "whole-file sha256" :actual actual :expected hash)))
                (src:text-hash (alexandria:read-file-into-string path :external-format :utf-8)))))
-          (t (error 'bad-argument
-                    :message (format nil "expected_hash ~S is not a file hash. Pass the 16-hex-digit hash from source-read, or the whole-file sha256:<64 hex> digest from read; re-read ~A for either.~%"
-                                     given name))))))
+          (t (bad-argument "expected_hash ~S is not a file hash. Pass the 16-hex-digit hash from source-read, or the whole-file sha256:<64 hex> digest from read; re-read ~A for either.~%"
+                           given name)))))
 
 (defun compile-forms (forms parsed args)
   "Compiler notes for FORMS (top-level nodes of PARSED), compiled in the
@@ -197,26 +195,25 @@ goes in the hint."
         (name (batch-file-name file)))
     (when (and given (plusp (length (string-trim " " given))))
       (unless original
-        (error 'bad-argument :message (format nil "~A is created by this call: it has no expected_hash" name)))
+        (bad-argument "~A is created by this call: it has no expected_hash" name))
       (let* ((node (and locator
                         ;; an earlier item may have made the form: no hint then
                         (handler-case (locate-in original locator)
                           ((or lisp-mcp-error src:lisp-source-error) () nil))))
              (expected (expected-source-hash given original name node args)))
         (when (and expected (string/= expected (src:parsed-source-hash original)))
-          (error 'bad-argument
-                 :message (stale-hint original name node args
-                                      :actual (src:parsed-source-hash original) :expected given)))))))
+          (bad-argument "~A" (stale-hint original name node args
+                                         :actual (src:parsed-source-hash original) :expected given)))))))
 
 (defun item-path (item args)
   (or (arg-string item "path") (arg-string args "path")
-      (error 'bad-argument :message "Missing path: give it on the item or the call")))
+      (bad-argument "Missing path: give it on the item or the call")))
 
 (defun item-where (item)
   "The item's where: :AFTER (default), :BEFORE, :FIRST or :LAST."
   (let ((where (arg-string item "where" "after")))
     (or (find where '(:after :before :first :last) :test #'string-equal)
-        (error 'bad-argument :message (format nil "where ~S: use before, after, first or last" where)))))
+        (bad-argument "where ~S: use before, after, first or last" where))))
 
 (defun node-op-plan (op parsed node item)
   "Edit plan of the one-form OP on NODE of PARSED."
@@ -245,7 +242,7 @@ last inside it, in FILE or target_path."
                                  (lambda (l) (src:insertion-point target-parsed l where)))
               (values (locate-in target-parsed (require-arg item "target_locator")) where))
         (when (eq side :into)
-          (error 'bad-argument :message "move into an empty list: insert the code there and delete the form instead"))
+          (bad-argument "move into an empty list: insert the code there and delete the form instead"))
         (dolist (plan (src:move-node parsed node target-parsed target :where side))
           (batch-apply batch plan)))
       (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
@@ -301,7 +298,7 @@ path only."
          (key (namestring file))
          (code (require-arg item "code")))
     (when (or (gethash key (batch-files batch)) (probe-file file))
-      (error 'bad-argument :message (format nil "~A exists; edit it instead" (relative-name file))))
+      (bad-argument "~A exists; edit it instead" (relative-name file)))
     (src:read-edit-input code :min 0)
     (let ((text (if (or (zerop (length code)) (char= (char code (1- (length code))) #\Newline))
                     code
@@ -336,7 +333,7 @@ the shorthand \"defun foo\" of (defun foo ___). Else NIL."
             (let* ((index (arg-int item "index" 0))
                    (imbalance (nth index (src:parsed-source-imbalances parsed))))
               (unless imbalance
-                (error 'bad-argument :message (format nil "~A has no imbalance ~D" (batch-file-name file) index)))
+                (bad-argument "~A has no imbalance ~D" (batch-file-name file) index))
               (batch-apply batch (src:repair-parens parsed :imbalance imbalance))
               (format nil "repair ~A imbalance ~D" (batch-file-name file) index)))
            ("add-export"
@@ -364,7 +361,7 @@ written, with its index (a dry_run inside an item was ignored, and the edit writ
                       ((vectorp edits) (coerce edits 'list))
                       ((listp edits) edits))))
     (unless (and items (every #'hash-table-p items))
-      (error 'bad-argument :message "edits: give a list of {\"op\": …} objects, one per operation"))
+      (bad-argument "edits: give a list of {\"op\": …} objects, one per operation"))
     (loop for item in items
           for index from 0
           do (check-item-keys item index))
@@ -373,12 +370,11 @@ written, with its index (a dry_run inside an item was ignored, and the edit writ
 (defun item-op (item)
   (let ((op (substitute #\- #\_ (require-arg item "op"))))
     (or (find op *edit-ops* :test #'string-equal)
-        (error 'bad-argument :message (format nil "Unknown op ~S; one of ~{~A~^, ~}" op *edit-ops*)))))
+        (bad-argument "Unknown op ~S; one of ~{~A~^, ~}" op *edit-ops*))))
 
 (defun item-failed (index op item condition)
-  (error 'bad-argument
-         :message (format nil "edits[~D]~@[ ~A~]~@[ ~S~]: ~A~&Nothing was written.~%"
-                          index op (arg-string item "locator") condition)))
+  (bad-argument "edits[~D]~@[ ~A~]~@[ ~S~]: ~A~&Nothing was written.~%"
+                index op (arg-string item "locator") condition))
 
 (defun changed-forms (file)
   "Top-level forms of FILE's new text that an item wrote into, or that its old
@@ -408,7 +404,7 @@ text lacks."
                    (ensure-directories-exist (batch-file-path file))
                    (handler-case (fs:write-text (batch-file-path file) text :atomic t :expected-hash :absent)
                      (fs:content-hash-mismatch ()
-                       (error 'bad-argument :message (format nil "~A exists; edit it instead" name)))))
+                       (bad-argument "~A exists; edit it instead" name))))
                  (src:unified-diff "" text :path name)))))
     (unless dry-run
       (forget-source (batch-file-path file)))
@@ -441,20 +437,17 @@ write is atomic, but a failure between two files' writes leaves the first.
               (path (batch-file-path file)))
           (cond ((null original)
                  (when (probe-file path)
-                   (error 'bad-argument :message (format nil "~A exists; edit it instead. Nothing was written.~%"
-                                                         (batch-file-name file)))))
+                   (bad-argument "~A exists; edit it instead. Nothing was written.~%" (batch-file-name file))))
                 ((not (equal (and (probe-file path)
                                   (src:text-hash (alexandria:read-file-into-string path :external-format :utf-8)))
                              (src:parsed-source-hash original)))
-                 (error 'bad-argument :message (format nil "~A changed on disk during the call. Nothing was written; retry.~%"
-                                                       (batch-file-name file))))))))
+                 (bad-argument "~A changed on disk during the call. Nothing was written; retry.~%" (batch-file-name file)))))))
     (values (with-text (s)
               (handler-bind ((src:stale-source
                                (lambda (c)
                                  (declare (ignore c))
-                                 (error 'bad-argument
-                                        :message (format nil "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
-                                                         (reverse written))))))
+                                 (bad-argument "A file changed on disk while the call wrote it.~@[ Written: ~{~A~^, ~}.~]~%"
+                                               (reverse written)))))
                 (dolist (file files)
                   (write-string (write-batch-file file dry-run) s)
                   (push (batch-file-name file) written))))
@@ -522,12 +515,11 @@ an item argument (or one of its spellings, ARG-NAME-VARIANTS)."
            (call (spelled *edit-call-keys*)))
       (loop for key being the hash-keys of item
             unless (member key known :test #'string=)
-              do (error 'bad-argument
-                        :message (if (member key call :test #'string=)
-                                     (format nil "edits[~D]: ~A belongs to the edit call (next to edits), not inside an item. Nothing was written.~%"
-                                             index key)
-                                     (format nil "edits[~D]: unknown key ~A. An item takes ~{~A~^, ~}. Nothing was written.~%"
-                                             index key names)))))))
+              do (if (member key call :test #'string=)
+                     (bad-argument "edits[~D]: ~A belongs to the edit call (next to edits), not inside an item. Nothing was written.~%"
+                                   index key)
+                     (bad-argument "edits[~D]: unknown key ~A. An item takes ~{~A~^, ~}. Nothing was written.~%"
+                                   index key names))))))
 
 (define-tool "edit"
     (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."

@@ -83,9 +83,8 @@ LISP_MCP_OUTPUT_STORE_SIZE. Read at server start, not at build time."
 (defun find-output (id &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
     (or (find (string-trim " " id) (state-outputs state) :key #'output-id :test #'string-equal)
-        (error 'bad-argument
-               :message (format nil "No stored output ~S. Kept (newest first, at most ~D): ~:[none~;~:*~{~A~^, ~}~]"
-                                id *output-store-size* (mapcar #'output-id (state-outputs state)))))))
+        (bad-argument "No stored output ~S. Kept (newest first, at most ~D): ~:[none~;~:*~{~A~^, ~}~]"
+                      id *output-store-size* (mapcar #'output-id (state-outputs state))))))
 
 (defun clip-line (line)
   (if (<= (length line) *max-line-chars*)
@@ -211,7 +210,7 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
   (let* ((lines (output-lines entry))
          (n (length lines))
          (terms (or (grep-terms pattern)
-                    (error 'bad-argument :message "grep needs some text")))
+                    (bad-argument "grep needs some text")))
          (hits (loop for i below n when (line-match (svref lines i) terms) collect i))
          (budget *max-output-chars*)
          (last -1))
@@ -278,7 +277,7 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
                     (let ((start (parse-integer (var vars "start") :junk-allowed t))
                           (end (parse-integer (var vars "end") :junk-allowed t)))
                       (unless (and start end (<= 1 start end))
-                        (error 'bad-argument :message "lines/{start}-{end} needs 1 <= start <= end"))
+                        (bad-argument "lines/{start}-{end} needs 1 <= start <= end"))
                       (render-output-page (find-output (var vars "id")) start (1+ (- end start)))))))))
     (mcp:register-resource-template
      server

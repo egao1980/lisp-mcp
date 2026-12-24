@@ -42,6 +42,21 @@ groups TOOLS. → (values instructions tool-names tools-list-chars templates)."
   (ok (signals (lisp-mcp::parse-tool-groups ",") 'lisp-mcp::bad-argument))
   (ok (signals (lisp-mcp::parse-tool-groups '(:nope)) 'lisp-mcp::bad-argument)))
 
+;;; #156: BAD-ARGUMENT carries a format control; ARG-INT refuses trailing junk.
+(deftest bad-argument-and-arg-int
+  (let ((c (handler-case (lisp-mcp::bad-argument "~A must be ~(~A~)" "n" :odd)
+             (lisp-mcp::bad-argument (c) c))))
+    (ok (typep c 'simple-condition))
+    (ok (equal "n must be odd" (princ-to-string c))))
+  (flet ((args (v) (mcp:json-object "n" v)))
+    (ok (eql 12 (lisp-mcp::arg-int (args "12") "n")))
+    (ok (eql 12 (lisp-mcp::arg-int (args " 12 ") "n")))
+    (ok (eql 3 (lisp-mcp::arg-int (args 3.0) "n")))
+    (ok (eql 7 (lisp-mcp::arg-int (args nil) "n" 7)) "absent: the default")
+    (ok (signals (lisp-mcp::arg-int (args "12abc") "n") 'lisp-mcp::bad-argument) "trailing junk")
+    (ok (signals (lisp-mcp::arg-int (args "abc") "n") 'lisp-mcp::bad-argument))
+    (ok (signals (lisp-mcp::arg-int (args 2.5) "n") 'lisp-mcp::bad-argument))))
+
 (deftest code-preset-offers-only-static-tools
   (multiple-value-bind (instructions names bytes templates) (stdio-catalog "code")
     (ok (names-with-prefix names "source-"))

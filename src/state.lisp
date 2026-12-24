@@ -56,9 +56,14 @@ get the serving thread's values instead.")
                      (resource-exhausted-tool c) (resource-exhausted-cause c))))
   (:documentation "#82: a tool exhausted the stack or the heap (a STORAGE-CONDITION, which is no ERROR)."))
 
-(define-condition bad-argument (lisp-mcp-error)
-  ((message :initarg :message :reader bad-argument-message))
-  (:report (lambda (c s) (write-string (bad-argument-message c) s))))
+(define-condition bad-argument (lisp-mcp-error simple-condition) ()
+  (:report (lambda (c s)
+             (apply #'format s (simple-condition-format-control c) (simple-condition-format-arguments c))))
+  (:documentation "A tool argument is missing, malformed or names nothing: the message says which."))
+
+(defun bad-argument (control &rest arguments)
+  "#156: signal BAD-ARGUMENT, its message (FORMAT CONTROL ARGUMENTS)."
+  (error 'bad-argument :format-control control :format-arguments arguments))
 
 (define-condition backend-missing (lisp-mcp-error)
   ((runtime :initarg :runtime :reader backend-missing-runtime)
@@ -132,9 +137,8 @@ image arguments of source and edit tools come with them.")
   "Groups selected by SPEC: NIL (all), a list of group keywords, or a comma
 list of group and preset names (\"code\", \"image\", \"all\", \"source,edit\")."
   (flet ((unknown (what)
-           (error 'bad-argument
-                  :message (format nil "Unknown tool group ~S; use ~{~(~A~)~^, ~} or ~{~A~^, ~}"
-                                   what *tool-groups* (mapcar #'first *tool-presets*)))))
+           (bad-argument "Unknown tool group ~S; use ~{~(~A~)~^, ~} or ~{~A~^, ~}"
+                         what *tool-groups* (mapcar #'first *tool-presets*))))
     (let ((groups
             (cond ((null spec) *tool-groups*)
                   ((listp spec)
@@ -175,8 +179,7 @@ server), and gives a running subagent no tool that list_changed adds.")
                     ((symbolp spec) spec)
                     (t (find (string-trim " " spec) *tool-list-modes* :test #'string-equal)))))
     (or (find mode *tool-list-modes*)
-        (error 'bad-argument
-               :message (format nil "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*)))))
+        (bad-argument "Unknown tool list ~S; use ~{~(~A~)~^, ~}" spec *tool-list-modes*))))
 
 (defclass lisp-mcp-state ()
   ((root :initarg :root :accessor state-base-root
@@ -340,8 +343,7 @@ Signals BAD-ARGUMENT for an empty list or a root that is not an existing directo
                       (true (and dir (ignore-errors (truename dir)))))
                  (if true
                      (uiop:ensure-directory-pathname true)
-                     (error 'bad-argument
-                            :message (format nil "Root ~A is not an existing directory" r)))))
+                     (bad-argument "Root ~A is not an existing directory" r))))
              roots)
      :test #'uiop:pathname-equal :from-end t)))
 
@@ -380,7 +382,7 @@ symlink cannot point outside the root."
         (cond (true
                (unless (inside-p true) (error 'path-outside-root :path path :root root-name))
                true)
-              (must-exist (error 'bad-argument :message (format nil "No such file: ~A" path)))
+              (must-exist (bad-argument "No such file: ~A" path))
               (t full))))))
 
 (defun relative-name (pathname &key (state *state*))
@@ -485,16 +487,13 @@ the label of the session it came from."
                                        (nth-value 1 (gethash name (space-connections space)))))
                              collect space)))
     (cond ((null candidates)
-           (error 'bad-argument
-                  :message (format nil "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from)))
+           (bad-argument "No other session has a connection named ~S~@[ (session ~A)~]; repl-list shows them" name from))
           ((rest candidates)
-           (error 'bad-argument
-                  :message (format nil "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name))))
+           (bad-argument "Sessions ~{~A~^, ~} each have ~S: adopt LABEL/~:*~A" (mapcar #'space-label candidates) name)))
     (let* ((from-space (first candidates))
            (conn (bt2:with-lock-held ((state-lock state))
                    (when (nth-value 1 (gethash target (space-connections mine)))
-                     (error 'bad-argument
-                            :message (format nil "This session already has a connection named ~S: pass name to adopt it under another" target)))
+                     (bad-argument "This session already has a connection named ~S: pass name to adopt it under another" target))
                    (let ((conn (gethash name (space-connections from-space))))
                      (flet ((move (table-of)
                               (multiple-value-bind (value found) (gethash name (funcall table-of from-space))
@@ -558,9 +557,8 @@ registered connection."
 (defun require-lisp-connection (conn tool what)
   "Signal BAD-ARGUMENT unless CONN is a Lisp image: TOOL does WHAT, which is Lisp only."
   (unless (lisp-connection-p conn)
-    (error 'bad-argument
-           :message (format nil "~A ~A, which needs a Common Lisp image; ~:[this connection~;~:*~A~] is a ~(~A~) session."
-                            tool what (registered-name conn) (connection-language conn)))))
+    (bad-argument "~A ~A, which needs a Common Lisp image; ~:[this connection~;~:*~A~] is a ~(~A~) session."
+                  tool what (registered-name conn) (connection-language conn))))
 
 ;;; Trace entries (:trace events) wait here for the next result of their connection.
 
@@ -584,7 +582,7 @@ registered connection."
 (defun find-channel (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
     (or (gethash name (state-channels state))
-        (error 'bad-argument :message (format nil "No channel named ~S; use repl-channel-open" name)))))
+        (bad-argument "No channel named ~S; use repl-channel-open" name))))
 
 (defun add-channel (name channel &key (state *state*))
   "Register CHANNEL as NAME, or with NAME NIL as a fresh channel-N name picked

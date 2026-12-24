@@ -164,19 +164,17 @@ pattern or selector learns the project's &body macros first (roles)."
       (ensure-project-indentation (src:parsed-source-path parsed)))
     (handler-bind ((src:locator-not-found
                      (lambda (c)
-                       (error 'bad-argument
-                              :message (format nil "No form matches locator ~S. ~A" locator
-                                               (locator-miss-hint parsed (src:locator-error-locator c) c)))))
+                       (bad-argument "No form matches locator ~S. ~A" locator
+                                     (locator-miss-hint parsed (src:locator-error-locator c) c))))
                    (src:ambiguous-locator
                      (lambda (c)
-                       (error 'bad-argument
-                              :message (format nil "Locator ~S matches ~D forms; pick one with (:nth N …) or (:near LINE …), or use one of:~{~%  ~A~}"
-                                               (let ((l (src:locator-error-locator c)))
-                                                 (if (and (consp l) (eq (first l) :pattern))
-                                                     (src:render-pattern (second l))
-                                                     locator))
-                                               (length (src:ambiguous-locator-candidates c))
-                                               (mapcar #'located-string (src:ambiguous-locator-candidates c)))))))
+                       (bad-argument "Locator ~S matches ~D forms; pick one with (:nth N …) or (:near LINE …), or use one of:~{~%  ~A~}"
+                                     (let ((l (src:locator-error-locator c)))
+                                       (if (and (consp l) (eq (first l) :pattern))
+                                           (src:render-pattern (second l))
+                                           locator))
+                                     (length (src:ambiguous-locator-candidates c))
+                                     (mapcar #'located-string (src:ambiguous-locator-candidates c))))))
       (funcall function parsed-locator))))
 
 (defun locate-in (parsed locator)
@@ -338,7 +336,7 @@ used, so nothing is interned."
                         (t (loop for r in (uiop:split-string rules-arg :separator ",")
                                  for name = (string-trim " " r)
                                  for rule = (find name src:*lint-rules* :key #'symbol-name :test #'string-equal)
-                                 unless rule do (error 'bad-argument :message (format nil "Unknown rule ~A" name))
+                                 unless rule do (bad-argument "Unknown rule ~A" name)
                                  collect rule))))
            (skipped '())
            (model (and rules (multiple-value-bind (sources missed) (project-sources :directory (project-directory (src:parsed-source-path parsed)))
