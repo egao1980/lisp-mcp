@@ -125,13 +125,41 @@ image arguments of source and edit tools come with them.")
     ("image" :repl :debug :inspect :ui :jobs :output))
   "Names for common --tools selections.")
 
+(defstruct (tool-definition (:conc-name tool-def-))
+  "#154: one tool, as DEFINE-TOOL made it."
+  (name "" :type string)
+  (description "" :type string)
+  schema                                ; JSON object
+  annotations                           ; JSON object or NIL
+  handler                               ; (lambda (args)) → text
+  (group nil :type keyword)             ; its tool group (*TOOL-GROUPS*)
+  ;; 0.14.0 (#43): repl-protocol functions (or capability keywords) it calls
+  ;; on a connection, and whether only a Common Lisp image can run it; 0.25.0
+  ;; (#148): the image features it needs (*IMAGE-FEATURE-WORDS*). Facts of
+  ;; the tool visibility program (visibility.lisp)
+  (needs '() :type list)
+  (lisp-only nil)
+  (image-needs '() :type list)
+  ;; seconds before a call continues as a job (jobs.lisp), or NIL: never one
+  (job-timeout nil :type (or null (integer 1)))
+  ;; T: results are never cut and stored (output.lisp)
+  (unbounded nil)
+  ;; T: has a terse and a verbose form, and gets the verbose argument
+  (verbose nil))
+
+(defvar *tools* '() "TOOL-DEFINITIONs, newest first (TOOL-CATALOG gives them in order).")
+
+(defun find-tool (name)
+  "The TOOL-DEFINITION named NAME, or NIL."
+  (find name *tools* :key #'tool-def-name :test #'string=))
+
+(defun tool-catalog ()
+  "Every TOOL-DEFINITION, in the order they were defined."
+  (reverse *tools*))
+
 (defun tool-group (name)
-  "Group of tool NAME, from its prefix (the edit group's one tool is edit)."
-  (loop for (prefix . group) in '(("source-" . :source) ("edit" . :edit) ("output-" . :output)
-                                  ("repl-" . :repl) ("debug-" . :debug) ("inspect" . :inspect)
-                                  ("ui-" . :ui) ("job-" . :jobs))
-        when (alexandria:starts-with-subseq prefix name) return group
-        finally (error "Tool ~A has no group prefix" name)))
+  "Group of tool NAME (its DEFINE-TOOL :group)."
+  (tool-def-group (or (find-tool name) (bad-argument "No tool named ~S" name))))
 
 (defun parse-tool-groups (spec)
   "Groups selected by SPEC: NIL (all), a list of group keywords, or a comma

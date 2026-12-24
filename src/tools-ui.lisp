@@ -225,10 +225,10 @@ UI-IMAGE-ERROR."
 
 (defun ui-probe-form ()
   "A small form for any Lisp image: \"(:no-ui)\" without ui-protocol's agent
-access, else \"(:ok (feature …))\" with the *TOOL-IMAGE-NEEDS* features the
-image has now: :ui-protocol, and :ui-capture while a live run's backend has
-the :capture capability. It calls the exported functions by name and waits
-for no UI thread."
+access, else \"(:ok (feature …))\" with the image features the ui tools need
+(their :image-needs) that the image has now: :ui-protocol, and :ui-capture
+while a live run's backend has the :capture capability. It calls the exported
+functions by name and waits for no UI thread."
   (ui-guarded-form
    (format nil
            "(cl:if (cl:some (cl:lambda (#1=#:row) ~
@@ -376,7 +376,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-list"
     (args :description "Live ui-protocol runs in the image: name, title, backend, state, access."
-          :needs (repl:repl-eval) :lisp-only t)
+          :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol))
     (input-schema +connection+)
   (multiple-value-bind (conn name) (ui-connection args "ui-list")
     (let ((rows (second (ui-request conn name :list))))
@@ -390,7 +390,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-tree"
     (args :description "Outline of a run's UI tree, a node per line with its path in brackets (verbose: plists). run: optional with one run."
-          :needs (repl:repl-eval) :lisp-only t)
+          :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol))
     (input-schema +ui-run+ +ui-path+
                   '("depth" "integer" nil)
                   '("verbose" "boolean" nil)
@@ -403,7 +403,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-find"
     (args :description "Nodes that match every criterion, one per line: the path (a JSON array of keys, as ui-act takes it), role, name."
-          :needs (repl:repl-eval) :lisp-only t)
+          :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol))
     (apply #'input-schema +ui-run+ (append +ui-criteria+ (list +connection+)))
   (multiple-value-bind (conn name) (ui-connection args "ui-find")
     (render-ui-matches
@@ -411,7 +411,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-act"
     (args :description "Act on the node at path (from ui-find): the changed and closed paths, then the changed subtrees."
-          :kind :write :needs (repl:repl-eval) :lisp-only t)
+          :kind :write :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol))
     (input-schema +ui-run+
                   '("path" "array" nil :required t)
                   `("action" "string" nil :required t :enum ,*ui-actions*)
@@ -450,7 +450,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-wait"
     (args :description "Wait until a node matches the ui-find criteria; the matches."
-          :needs (repl:repl-eval) :lisp-only t)
+          :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol))
     (apply #'input-schema +ui-run+
            (append +ui-criteria+
                    (list '("timeout" "integer" "Seconds (default 10)") +connection+)))
@@ -469,7 +469,7 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
 
 (define-tool "ui-capture"
     (args :description "Capture the node at path (a backend with :capture): the capture, printed."
-          :needs (repl:repl-eval) :lisp-only t)
+          :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol :ui-capture))
     (input-schema +ui-run+ +ui-path+ +connection+)
   (multiple-value-bind (conn name) (ui-connection args "ui-capture")
     (format nil "~A~%"

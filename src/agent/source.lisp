@@ -69,18 +69,18 @@ job tools as an ai-agent-protocol tool source."))
 ;;; Catalog
 
 (defun %entry (name)
-  "lisp-mcp's registry entry (name description schema annotations handler)."
-  (find name lm::*tools* :key #'first :test #'equal))
+  "lisp-mcp's TOOL-DEFINITION of NAME."
+  (lm::find-tool name))
 
 (defun %catalog (state)
   "Tool names of STATE's groups, in lisp-mcp registration order."
-  (loop for entry in (reverse lm::*tools*)
-        for name = (first entry)
-        when (lm::group-on-p (lm::tool-group name) :state state) collect name))
+  (loop for tool in (lm::tool-catalog)
+        when (lm::group-on-p (lm::tool-def-group tool) :state state)
+          collect (lm::tool-def-name tool)))
 
 (defun %observe-kind-p (name)
   "A tool :OBSERVE mode offers: read kind (readOnlyHint) or +OBSERVE-TOOLS+."
-  (or (and (fourth (%entry name)) t)
+  (or (and (lm::tool-def-annotations (%entry name)) t)
       (and (member name +observe-tools+ :test #'string=) t)))
 
 (declaim (ftype function %install-image-hooks)) ; events.lisp
@@ -481,10 +481,7 @@ conditions (wire errors) pass through."
                  :message (format nil "lisp-tools offers no tool ~S" name))))
     (let ((args (%decode-arguments arguments)))
       (%observe-gate tools name args)
-      (let* ((handler (fifth (%entry name)))
-             (wrapped (lm::bounded-handler name (if (lm::job-tool-p name)
-                                                    (lm::job-handler name handler)
-                                                    handler))))
+      (let* ((wrapped (lm::served-handler (%entry name))))
         (handler-case (let ((lm:*state* state)
                             (lm::*server* nil))
                         (prog1 (funcall wrapped args)
@@ -596,8 +593,8 @@ need none). The others can still be called."
           for entry = (%entry name)
           when (member name visible :test #'string=)
             collect (llm:make-llm-tool :name name
-                                       :description (second entry)
-                                       :parameters (lm::tool-schema name (%copy-schema (third entry)))))))
+                                       :description (lm::tool-def-description entry)
+                                       :parameters (lm::tool-schema name (%copy-schema (lm::tool-def-schema entry)))))))
 
 (defmethod agent:tool-executable-p ((source lisp-tools) name &key context)
   (declare (ignore context))

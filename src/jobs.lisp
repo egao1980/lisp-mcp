@@ -6,12 +6,6 @@
 ;;; the call returns a job id, and the result is reported with a log message
 ;;; when it is done and kept for job-status / job-wait.
 
-(defparameter *job-tools*
-  '(("repl-eval" . 60) ("repl-compile" . 60) ("repl-load-system" . 300)
-    ("repl-run-tests" . 600) ("debug-invoke-restart" . 60) ("debug-step" . 60))
-  "Tools that continue as a job when they outlast their timeout argument, with
-its default in seconds.")
-
 (defparameter *job-key-ignored-arguments* '("timeout" "verbose")
   "Arguments that do not make two calls different jobs.")
 
@@ -46,7 +40,10 @@ its default in seconds.")
    (reported :initform nil :accessor job-reported
              :documentation "True once FINISH-JOB has sent the log message and run the hook: waiters wake then.")))
 
-(defun job-tool-p (name) (assoc name *job-tools* :test #'string=))
+(defun job-tool-p (name)
+  "Seconds before a call of tool NAME continues as a job, or NIL: it never does."
+  (alexandria:when-let ((tool (find-tool name)))
+    (tool-def-job-timeout tool)))
 
 (defun job-running-p (job) (eq (job-state job) :running))
 
@@ -207,7 +204,7 @@ state its request waits in (state :DEBUGGER)."
   "HANDLER for job tool NAME: run it as a job, wait up to the call's timeout,
 then return its result, or the job id while it keeps running. A running job
 with the same tool and arguments is not started again."
-  (let ((default (cdr (job-tool-p name))))
+  (let ((default (job-tool-p name)))
     (lambda (args)
       (let* ((key (job-arguments-key name args))
              (wait (max 1 (or (arg-int args "timeout") default)))
@@ -235,11 +232,10 @@ with the same tool and arguments is not started again."
 
 (defun add-job-argument (name schema)
   "SCHEMA with a timeout argument when tool NAME is a job tool."
-  (let ((entry (job-tool-p name)))
-    (when entry
-      (setf (gethash "timeout" (gethash "properties" schema))
-            (mcp:json-object "type" "integer"
-                             "description" (format nil "Default ~D s" (cdr entry))))))
+  (alexandria:when-let ((timeout (job-tool-p name)))
+    (setf (gethash "timeout" (gethash "properties" schema))
+          (mcp:json-object "type" "integer"
+                           "description" (format nil "Default ~D s" timeout))))
   schema)
 
 ;;; Tools
@@ -259,18 +255,18 @@ with the same tool and arguments is not started again."
               (format s "Still running; job-wait blocks until it is done, job-cancel interrupts it.~%")))
         (write-string (job-result job) s))))
 
-(define-tool "job-list" (args :description "Background jobs: id, state, seconds, tool, arguments.")
+(define-tool "job-list" (args :description "Background jobs: id, state, seconds, tool, arguments." :group :jobs)
     (input-schema)
   (let ((jobs (bt2:with-lock-held ((state-lock *state*)) (copy-list (state-jobs *state*)))))
     (if jobs
         (format nil "~{~A~}" (mapcar #'render-job-line jobs))
         (format nil "No jobs~%"))))
 
-(define-tool "job-status" (args :description "State of a background job, with its result once it is done.")
+(define-tool "job-status" (args :description "State of a background job, with its result once it is done." :group :jobs :unbounded t)
     (input-schema '("id" "string" nil :required t))
   (render-job (find-job (require-arg args "id"))))
 
-(define-tool "job-wait" (args :description "Wait (bounded) for a job; returns its status and result.")
+(define-tool "job-wait" (args :description "Wait (bounded) for a job; returns its status and result." :group :jobs :unbounded t)
     (input-schema '("id" "string" nil :required t)
                   '("timeout" "integer" "Default 60, at most 300"))
   (let ((job (find-job (require-arg args "id"))))
@@ -281,7 +277,7 @@ with the same tool and arguments is not started again."
     (render-job job)))
 
 (define-tool "job-cancel" (args :description "Interrupt a running job; it then reports the debugger state."
-                                :kind :write)
+                                :kind :write :group :jobs)
     (input-schema '("id" "string" nil :required t))
   (let ((job (find-job (require-arg args "id"))))
     (cond ((not (job-running-p job))

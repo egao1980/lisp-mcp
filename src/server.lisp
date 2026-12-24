@@ -117,8 +117,14 @@ DEFINE-RESOURCE-TEMPLATE, by group)."
                (call-tool-text "repl-list" (mcp:json-object))))))
 
 (defun call-tool-text (name args)
-  (let ((tool (find name *tools* :key #'first :test #'string=)))
-    (funcall (fifth tool) args)))
+  (funcall (tool-def-handler (find-tool name)) args))
+
+(defun served-handler (tool)
+  "TOOL's handler as a server calls it: a job when it has a job timeout,
+its result bounded unless it is unbounded (#154: both from TOOL's slots)."
+  (let* ((name (tool-def-name tool))
+         (handler (tool-def-handler tool)))
+    (bounded-handler name (if (tool-def-job-timeout tool) (job-handler name handler) handler))))
 
 (defparameter *image-arguments* '("live" "compile" "connection")
   "Arguments of source and edit tools that only matter with a live image.")
@@ -169,13 +175,13 @@ says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
     (setf (mcp:mcp-server-instructions server) (server-instructions)
           (state-server *state*) server
           *server* server)
-    (dolist (tool (reverse *tools*))
-      (destructuring-bind (tool-name description schema annotations handler) tool
-        (when (group-on-p (tool-group tool-name))
+    (dolist (tool (tool-catalog))
+      (let ((tool-name (tool-def-name tool)))
+        (when (group-on-p (tool-def-group tool))
           (mcp:register-tool server
-                             (mcp:make-mcp-tool tool-name :description description
-                                                          :input-schema (tool-schema tool-name schema)
-                                                          :annotations annotations
-                                                          :handler (bounded-handler tool-name (if (job-tool-p tool-name) (job-handler tool-name handler) handler)))))))
+                             (mcp:make-mcp-tool tool-name :description (tool-def-description tool)
+                                                          :input-schema (tool-schema tool-name (tool-def-schema tool))
+                                                          :annotations (tool-def-annotations tool)
+                                                          :handler (served-handler tool))))))
     (register-resources server)
     server))

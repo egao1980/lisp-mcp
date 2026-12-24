@@ -43,30 +43,34 @@ it and it ended the server: it becomes a RESOURCE-EXHAUSTED tool error."
         (storage-condition (c)
           (error 'resource-exhausted :tool tool :cause c))))))
 
-(defvar *tools* '() "List of (name description schema annotations handler), newest first.")
-
-(defvar *tool-needs* (make-hash-table :test #'equal)
-  "0.14.0 (#43): tool name → (NEEDS LISP-ONLY), from DEFINE-TOOL. NEEDS lists the
-repl-protocol functions (or capability keywords) the tool calls on a
-connection; LISP-ONLY is true when only a Common Lisp image can run it. They
-are facts of the tool visibility program (visibility.lisp).")
-
-(defmacro define-tool (name (args-var &key description (kind :read) needs lisp-only) schema &body body)
-  "Register tool NAME. KIND is :READ (readOnlyHint) or :WRITE (no annotations:
-the defaults, readOnlyHint false and destructiveHint true, say it).
+(defmacro define-tool (name (args-var &key description (kind :read) group needs lisp-only image-needs
+                                        job-timeout unbounded verbose)
+                       schema &body body)
+  "Register tool NAME of tool GROUP (a keyword of *TOOL-GROUPS*). KIND is :READ
+(readOnlyHint) or :WRITE (no annotations: the defaults, readOnlyHint false and
+destructiveHint true, say it).
 NEEDS (0.14.0) lists the repl-protocol functions, or capability keywords, the
 tool calls on a connection; LISP-ONLY says only a Common Lisp image can run
-it. A tool with neither is listed whatever is connected (see visibility.lisp).
+it; IMAGE-NEEDS (0.25.0) lists the image features it needs (keywords of
+*IMAGE-FEATURE-WORDS*). A tool with none of them is listed whatever is
+connected (see visibility.lisp).
+JOB-TIMEOUT: seconds (the timeout argument's default) before a call continues
+as a job. UNBOUNDED: results are never cut and stored. VERBOSE: the tool has a
+verbose form (the verbose argument).
 BODY runs with ARGS-VAR bound to the JSON arguments object and returns text.
 A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HANDLER)."
+  (unless (member group *tool-groups*)
+    (error "Tool ~A: :group ~S is none of ~S" name group *tool-groups*))
   `(progn
-     (setf *tools* (remove ,name *tools* :key #'first :test #'string=))
-     (push (list ,name ,description ,schema
-                 ,(if (eq kind :read) '(mcp:json-object "readOnlyHint" t) nil)
-                 (capability-handler
-                  ,name (lambda (,args-var) (declare (ignorable ,args-var)) ,@body)))
-           *tools*)
-     (setf (gethash ,name *tool-needs*) (list ',needs ,(and lisp-only t)))
+     (setf *tools*
+           (cons (make-tool-definition
+                  :name ,name :description ,description :schema ,schema
+                  :annotations ,(if (eq kind :read) '(mcp:json-object "readOnlyHint" t) nil)
+                  :handler (capability-handler
+                            ,name (lambda (,args-var) (declare (ignorable ,args-var)) ,@body))
+                  :group ,group :needs ',needs :lisp-only ,(and lisp-only t) :image-needs ',image-needs
+                  :job-timeout ,job-timeout :unbounded ,(and unbounded t) :verbose ,(and verbose t))
+                 (remove ,name *tools* :key #'tool-def-name :test #'string=)))
      ,name))
 
 ;; Common arguments carry no description: the server instructions explain
@@ -304,7 +308,7 @@ used, so nothing is interned."
   (and (not (repl:eval-result-aborted-p result)) (repl:eval-result-values result)))
 
 (define-tool "source-outline"
-    (args :description "Definitions in a file: kind, name, lambda list, line, path. live=true marks loaded ones.")
+    (args :description "Definitions in a file: kind, name, lambda list, line, path. live=true marks loaded ones." :group :source)
     (input-schema +path+ +live+ +live-connection+)
   (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
     (ensure-project-indentation (src:parsed-source-path parsed))
@@ -317,7 +321,7 @@ used, so nothing is interned."
             (t (render-outline parsed name))))))
 
 (define-tool "source-read"
-    (args :description "One form's text (by locator) and the file hash. No locator: the outline.")
+    (args :description "One form's text (by locator) and the file hash. No locator: the outline." :group :source)
     (input-schema +path+ (append (butlast +locator+ 2) '(:required nil)))
   (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
     (let ((locator (arg-string args "locator")))
@@ -326,7 +330,7 @@ used, so nothing is interned."
           (render-outline parsed name)))))
 
 (define-tool "source-check"
-    (args :description "Read-check and lint a file, never evaluating it: reader errors, imbalances with fixes, lint.")
+    (args :description "Read-check and lint a file, never evaluating it: reader errors, imbalances with fixes, lint." :group :source)
     (input-schema +path+
                   '("rules" "string" "Lint rules, comma list (default all; none)"))
   (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
@@ -377,7 +381,7 @@ used, so nothing is interned."
     (format nil "~A~:[::~;:~]~A" package (src:package-exports-p model package name) name)))
 
 (define-tool "source-find-definitions"
-    (args :description "Where a symbol is defined, resolved through defpackage.")
+    (args :description "Where a symbol is defined, resolved through defpackage." :group :source)
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can define it
@@ -400,7 +404,7 @@ used, so nothing is interned."
                          (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name)))))))))))
 
 (define-tool "source-find-references"
-    (args :description "References to a symbol, defpackage designators included.")
+    (args :description "References to a symbol, defpackage designators included." :group :source)
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can refer to it
@@ -428,7 +432,7 @@ used, so nothing is interned."
                          (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name)))))))))))
 
 (define-tool "source-packages"
-    (args :description "Packages the project defines: nicknames, uses, exports, location.")
+    (args :description "Packages the project defines: nicknames, uses, exports, location." :group :source)
     (input-schema)
   ;; #91: from the package forms the index keeps
   (let* ((entries (index-scope (state-root *state*) :keep nil))

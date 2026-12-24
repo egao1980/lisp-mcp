@@ -10,14 +10,11 @@
 (defparameter *verbose-factor* 4
   "Verbose calls may return this many times the output limits.")
 
-(defparameter *verbose-tool-prefixes*
-  '("edit" "repl-eval" "repl-compile" "repl-load-system" "repl-run-tests"
-    "debug-" "inspect")
-  "Tools whose output has a terse and a verbose form; they get the verbose
-argument (the others would only pay for it in the tool list).")
-
 (defun verbose-tool-p (name)
-  (some (lambda (p) (alexandria:starts-with-subseq p name)) *verbose-tool-prefixes*))
+  "True when tool NAME has a terse and a verbose form (DEFINE-TOOL :verbose):
+it gets the verbose argument (the others would only pay for it in the tool list)."
+  (alexandria:when-let ((tool (find-tool name)))
+    (tool-def-verbose tool)))
 
 (defvar *max-output-lines* 120
   "Lines a tool result may have before it is cut and stored.")
@@ -27,10 +24,6 @@ argument (the others would only pay for it in the tool list).")
   "Longer lines are cut in returned text; the store keeps them whole.")
 (defvar *output-store-size* 64
   "Stored outputs kept; older ones are dropped.")
-(defparameter *unbounded-tools* '("output-read" "job-status" "job-wait")
-  "Tools whose results are never stored: they page by themselves, or show a
-job result that was bounded when the job finished.")
-
 (defun env-integer (name)
   (let ((v (uiop:getenv name)))
     (and v (parse-integer v :junk-allowed t))))
@@ -147,7 +140,7 @@ naming the stored id and how to read the rest."
 
 (defun bounded-handler (name handler)
   "HANDLER, with string results passed through BOUND-OUTPUT."
-  (if (member name *unbounded-tools* :test #'string=)
+  (if (alexandria:when-let ((tool (find-tool name))) (tool-def-unbounded tool))
       handler
       (lambda (args)
         (let* ((*verbose* (arg-bool args "verbose" *default-verbose*))
@@ -234,7 +227,7 @@ matches marked :, CONTEXT lines around them marked -, groups split by --."
                    (return)))))))
 
 (define-tool "output-read"
-    (args :description "Read a stored result (oN) by offset/limit or grep. No id lists them.")
+    (args :description "Read a stored result (oN) by offset/limit or grep. No id lists them." :group :output :unbounded t)
     (input-schema '("id" "string" nil)
                   '("offset" "integer" "Default 1")
                   '("limit" "integer" "Default 100")

@@ -523,7 +523,7 @@ an item argument (or one of its spellings, ARG-NAME-VARIANTS)."
 
 (define-tool "edit"
     (args :description "Edit .lisp files: a list of ops, run in order, verified, written all or nothing."
-          :kind :write)
+          :kind :write :group :edit :verbose t)
     (input-schema '("path" "string" nil)
                   (list "edits" "array" nil :required t :items +edit-item+)
                   +dry-run+ +compile+ +edit-connection+)
