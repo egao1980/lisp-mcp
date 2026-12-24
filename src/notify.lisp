@@ -140,16 +140,25 @@ looks)."
     (equal (cache-indentation-generation cache)
            (list (index-indent-generation (state-index)) (namestring scope)))))
 
+(defvar *indentation-lock* (bt2:make-lock :name "lisp-mcp indentation")
+  "#125: one rebuild of the indentation table at a time.")
+
 (defun prepare-indentation (sources &optional (scope (state-root *state*)))
   "Indentation from the standard table, the image's hints and the &body
 macros of SOURCES, the files of SCOPE (a directory; #91: its macro files and
 package forms); kept until a macro or package form changes or another SCOPE
-is asked for."
+is asked for. #125: built in a table of its own, then put in place: calls on
+other threads keep reading a whole table."
   (let ((cache (state-cache)))
-    (unless (indentation-current-p scope)
-      (let ((generation (index-indent-generation (state-index))))
-        (src:reset-indentation)
-        (loop for (name . spec) in (reverse (state-image-indentation *state*))
-              do (src:set-indentation name spec))
-        (src:learn-indentation sources)
-        (setf (cache-indentation-generation cache) (list generation (namestring scope)))))))
+    (bt2:with-lock-held (*indentation-lock*)
+      (unless (indentation-current-p scope)
+        (let ((generation (index-indent-generation (state-index)))
+              (table (make-hash-table :test #'equal))
+              (hints (reverse (state-image-indentation *state*))))
+          (let ((src:*indentation* table))
+            (src:reset-indentation)
+            (loop for (name . spec) in hints
+                  do (src:set-indentation name spec))
+            (src:learn-indentation sources))
+          (setf src:*indentation* table
+                (cache-indentation-generation cache) (list generation (namestring scope))))))))

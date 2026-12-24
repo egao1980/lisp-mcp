@@ -112,6 +112,14 @@ one), stopped after."
             (ignore-errors (funcall a "repl-disconnect" "connection" "img"))
             (ignore-errors (funcall b "repl-disconnect" "connection" "img"))))))))
 
+;;; #122: with two sessions holding the name, the hint names LABEL/NAME.
+(deftest unknown-connection-hint-names-what-adopt-takes
+  (flet ((report (others)
+           (princ-to-string (make-condition 'lisp-mcp::unknown-connection :name "img" :elsewhere others))))
+    (ok (search "Session s2 has one: repl-connect adopt=img takes it over" (report '("s2"))))
+    (let ((two (report '("s2" "s3"))))
+      (ok (search "Sessions s2, s3 have one: repl-connect adopt=s2/img or adopt=s3/img takes one over" two) two))))
+
 (deftest a-new-session-adopts-its-image
   (with-project (root)
     (with-http-server (port root)

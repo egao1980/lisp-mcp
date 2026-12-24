@@ -353,6 +353,31 @@ attached image keeps running. → CONN"
                 do (format s "~A: package ~A~:[~; (closed)~]~%" name (repl:repl-channel-package ch)
                            (repl:repl-channel-closed-p ch)))))))
 
+(defparameter +fasl-elsewhere-form+
+  "(let ((var (loop for p in '(\"SLYNK\" \"SWANK\")
+                  thereis (and (find-package p) (find-symbol \"*FASL-PATHNAME-FUNCTION*\" p)))))
+  (when (and var (null (symbol-value var)))
+    (setf (symbol-value var)
+          (lambda (file options)
+            (declare (ignore options))
+            (let* ((fasl (compile-file-pathname file))
+                   (tmp (if (find-package \"UIOP\")
+                            (funcall (find-symbol \"TEMPORARY-DIRECTORY\" \"UIOP\"))
+                            #p\"/tmp/\"))
+                   (dir (merge-pathnames (format nil \"lisp-mcp-fasl/~36R/\" (sxhash (directory-namestring file))) tmp)))
+              (ensure-directories-exist dir)
+              (merge-pathnames (make-pathname :name (pathname-name fasl) :type (pathname-type fasl)) dir)))))
+  nil)"
+  "#88: code for a Swank or Slynk image that sends the fasls of whole-file
+compiles to a temporary directory instead of next to the source, unless the
+image already set *FASL-PATHNAME-FUNCTION*.")
+
+(defun send-fasls-elsewhere (connection)
+  "#88: before a whole-file compile in a Swank/Slynk image, keep its fasl out
+of the source tree."
+  (when (typep connection 'repl:swank-family-connection)
+    (repl:repl-eval connection +fasl-elsewhere-form+)))
+
 (define-tool "repl-compile"
     (args :description "Compile a form (locator) or the whole file (then loaded); notes map to file positions."
           :kind :write :needs (repl:repl-compile-file))
@@ -369,7 +394,8 @@ attached image keeps running. → CONN"
                                                           :position (src:node-start node))
                                 :label (format nil "~A ~A" name (path-string node))))
               (progn
-                (progress 0 1 "Compiling ~A" name)
+                (progn (progress 0 1 "Compiling ~A" name)
+                  (send-fasls-elsewhere c))
                 (prog1 (render-compile (repl:repl-compile-file c (src:parsed-source-path parsed) :load t)
                                        :label name)
                   (progress 1 1 "Compiled ~A" name)))))

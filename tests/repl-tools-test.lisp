@@ -95,6 +95,32 @@
              (ok (search "Aborted" (call "debug-invoke-restart" "restart" 0)))))
       (call "repl-disconnect"))))
 
+;;; #80: a restart taken in a compile's debugger answers with the compile result.
+(deftest restart-after-compile-debugger
+  (with-project (root)
+    (write-project-file root "demo.lisp" (format nil "(eval-when (:compile-toplevel) (cerror \"Go on.\" \"boom\"))~%"))
+    (call "repl-spawn")
+    (unwind-protect
+         (progn
+           (ok (search "DEBUGGER level 1" (call "repl-compile" "path" "demo.lisp" "locator" "path:0")))
+           (multiple-value-bind (text error) (call "debug-invoke-restart" "restart" 0)
+             (ok (not error) text)
+             (ok (search "compile ok" text) text)))
+      (call "repl-disconnect"))))
+
+;;; #88: a whole-file compile leaves no fasl next to the source.
+(deftest whole-file-compile-leaves-no-fasl-beside-the-source
+  (with-project (root)
+    (write-project-file root "src/demo.lisp" (format nil "(defun half (x) (/ x 2))~%"))
+    (call "repl-spawn")
+    (unwind-protect
+         (progn
+           (ok (search "ok (0 notes), loaded" (call "repl-compile" "path" "src/demo.lisp")))
+           (ok (search "=> 2" (call "repl-eval" "code" "(half 4)")) "the file was loaded")
+           (ok (equal '("demo.lisp") (mapcar #'file-namestring (directory (merge-pathnames "src/*.*" root))))
+               "only the source is in src/"))
+      (call "repl-disconnect"))))
+
 ;;; 0.8.0: what a Lisp image says about itself, `context`, and trace.
 (deftest lisp-image-capabilities-context-and-trace
   (with-project (root)
