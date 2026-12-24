@@ -383,7 +383,7 @@ FILE's current text. → the result line of op NAME."
 
 (define-edit-op "move" (:scope :file
                         :arguments ("locator" "target_locator" "target_path" "target_expected_hash" "where"))
-  (batch file item)
+    (batch file item)
   (batch-move batch file item))
 
 (define-edit-op "repair" (:scope :file :arguments ("index")) (batch file item)
@@ -395,7 +395,7 @@ FILE's current text. → the result line of op NAME."
     (format nil "repair ~A imbalance ~D" (batch-file-name file) index)))
 
 (define-edit-op "rename-symbol" (:scope :batch :arguments ("path" "symbol" "package" "new_name"))
-  (batch item args)
+    (batch item args)
   (batch-rename batch item args))
 
 (define-edit-op "add-export" (:scope :file :arguments ("package" "symbol")) (batch file item)
