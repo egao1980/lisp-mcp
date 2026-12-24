@@ -455,8 +455,25 @@ from ROOT."
       (with-open-file (out setup :direction :output :if-exists :supersede :external-format :utf-8)
         (with-standard-io-syntax
             (format out "(require \"asdf\")~%")
-          (alexandria:when-let ((registry asdf/source-registry:*source-registry-parameter*))
-            (format out "(asdf:initialize-source-registry '~S)~%" registry))
+          ;; This image may find its systems through more than the source
+          ;; registry (cl-repo adds a search function for the pinned install
+          ;; tree), so the child is told the directory of every system loaded
+          ;; here, and of the Swank and Slynk its images load. They come first:
+          ;; the child gets the same copies.
+          (let* ((registry asdf/source-registry:*source-registry-parameter*)
+                 (directories
+                   (remove-duplicates
+                    (loop for name in (append (asdf:already-loaded-systems) '("swank" "slynk"))
+                          for system = (asdf:find-system name nil)
+                          for directory = (and system (asdf:system-source-directory system))
+                          when directory collect directory)
+                    :test #'equal :from-end t)))
+            (format out "(asdf:initialize-source-registry '~S)~%"
+                    `(:source-registry
+                      ,@(mapcar (lambda (directory) `(:directory ,directory)) directories)
+                      ,@(if (and (consp registry) (eq (first registry) :source-registry))
+                            (rest registry)
+                            '(:inherit-configuration)))))
           (alexandria:when-let ((translations asdf::*output-translations-parameter*))
             (format out "(asdf:initialize-output-translations '~S)~%" translations))
           ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
