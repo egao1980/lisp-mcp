@@ -12,23 +12,18 @@ LIVE (separate process): repl-spawn (SBCL with Slynk, or Swank if named; or back
 DEBUG: an error returns the debugger state: debug-backtrace, debug-frame-locals, debug-eval-in-frame, debug-step, then debug-invoke-restart.")
     (:inspect "
 INSPECT: inspect (code, result id) → iN; inspect-part {inspector: iN}.")
-    (:ui "
-UI: see ui-tree.")
     (:jobs "
 JOBS: a call past its timeout (seconds) keeps running as job jN: do not start it again; job-wait for it; job-cancel interrupts it.")
     (:output "
 LONG OUTPUT: a cut-short result names a stored id oN: read it with output-read (offset, grep), do not re-run."))
   "Server instruction text by group; :source-image and :edit-image are added
-when an image group is on too. 0.25.0 (#148): the :ui part is this short
-because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
-17 of them free when the ui group came; what an agent needs to know about
-`run` and paths is in the descriptions of ui-tree, ui-find and ui-act.")
+when an image group is on too.")
 
 (defparameter *argument-notes*
   '(((:source :edit :repl) "path is relative to the root")
     ((:source :edit :repl) "symbol may be pkg:name, package is for an unqualified one")
     ((:repl :debug :inspect) "context is package for any runtime (module, directory)")
-    ((:repl :debug :inspect :ui :jobs) "connection names an image (default: the latest)")
+    ((:repl :debug :inspect :jobs) "connection names an image (default: the latest)")
     ((:edit :repl :debug :inspect) "verbose=true gives full detail"))
   "Arguments that carry no description, explained once: (groups text).")
 
@@ -67,73 +62,51 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
     (subseq matches 0 (min 100 (length matches)))))
 
 (defun register-resources (server)
-  "Resources of the groups this server offers."
-  (when (group-on-p :source)
-    (register-source-resources server))
-  (when (image-tools-p)
-    (register-image-resources server))
-  ;; 0.25.0 (#148)
-  (when (group-on-p :ui)
-    (register-ui-resources server))
-  (when (group-on-p :jobs)
-    (register-job-resources server))
-  (when (group-on-p :output)
-    (register-output-resources server)))
+  "Resources of the groups this server offers (#159: the templates of
+DEFINE-RESOURCE-TEMPLATE, by group)."
+  (dolist (group *resource-template-groups*)
+    (when (resource-group-on-p group)
+      (loop for (nil template-group make) in *resource-templates*
+            when (eq template-group group)
+              do (mcp:register-resource-template server (funcall make)))
+      (when (eq group :image)
+        (register-image-resources server)))))
 
-(defun register-source-resources (server)
-  (mcp:register-resource-template
-   server
-   (mcp:make-mcp-resource-template
-    "lisp-source:///{+path}" :name "lisp-source" :mime-type "text/plain"
-    :description "Outline of a project file (definitions, lines, structural paths, file hash)."
-    :complete (lambda (name value)
-                (declare (ignore name))
-                (complete-prefix (mapcar #'relative-name (project-files)) value))
-    :handler (lambda (uri vars)
-               (declare (ignore uri))
-               (resource-text (lambda ()
-                                (multiple-value-bind (parsed name)
-                                    (read-project-file (cdr (assoc "path" vars :test #'string=)))
-                                  (render-outline parsed name))))))))
+(define-resource-template "lisp-source:///{+path}"
+    (:name "lisp-source" :group :source
+     :description "Outline of a project file (definitions, lines, structural paths, file hash)."
+     :complete (lambda (name value)
+                 (declare (ignore name))
+                 (complete-prefix (mapcar #'relative-name (project-files)) value)))
+  (multiple-value-bind (parsed name) (read-project-file path)
+    (render-outline parsed name)))
 
-(defun register-job-resources (server)
-  "#117: lisp-job://{id}, a job's status; a subscriber is told when the job ends."
-  (mcp:register-resource-template
-   server
-   (mcp:make-mcp-resource-template
-    "lisp-job://{id}" :name "lisp-job" :mime-type "text/plain"
-    :description "A background job's state, and its result once it is done. Subscribe to be told when it ends."
-    :handler (lambda (uri vars)
-               (declare (ignore uri))
-               (resource-text (lambda ()
-                                (render-job (find-job (cdr (assoc "id" vars :test #'string=))))))))))
+(define-resource-template "lisp-job://{id}"
+    (:name "lisp-job" :group :jobs
+     :description "A background job's state, and its result once it is done. Subscribe to be told when it ends.")
+  ;; #117: a subscriber is told when the job ends
+  (render-job (find-job id)))
+
+(defun connection-names (name value)
+  "Completion of a connection name."
+  (declare (ignore name))
+  (complete-prefix (mapcar #'car (connections-snapshot)) value))
+
+(define-resource-template "repl://{connection}/output"
+    (:name "repl-output" :group :image
+     :description "Output an image wrote outside eval results. Subscribe to be told when it grows."
+     :complete #'connection-names)
+  (repl:repl-output (find-connection connection)))
+
+(define-resource-template "repl://{connection}/debugger"
+    (:name "repl-debugger" :group :image
+     :description "The innermost debugger level of an image, or a note that it is not in the debugger. Subscribe to be told when it changes."
+     :complete #'connection-names)
+  (let ((state (repl:repl-debugger-state (find-connection connection))))
+    (if state (render-debugger state) (format nil "Not in the debugger~%"))))
 
 (defun register-image-resources (server)
-  (flet ((connection-names (name value)
-           (declare (ignore name))
-           (complete-prefix (mapcar #'car (connections-snapshot)) value)))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "repl://{connection}/output" :name "repl-output" :mime-type "text/plain"
-      :description "Output an image wrote outside eval results. Subscribe to be told when it grows."
-      :complete #'connection-names
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text (lambda ()
-                                  (repl:repl-output (find-connection (cdr (assoc "connection" vars :test #'string=)))))))))
-    (mcp:register-resource-template
-     server
-     (mcp:make-mcp-resource-template
-      "repl://{connection}/debugger" :name "repl-debugger" :mime-type "text/plain"
-      :description "The innermost debugger level of an image, or a note that it is not in the debugger. Subscribe to be told when it changes."
-      :complete #'connection-names
-      :handler (lambda (uri vars)
-                 (declare (ignore uri))
-                 (resource-text (lambda ()
-                                  (let ((state (repl:repl-debugger-state
-                                                (find-connection (cdr (assoc "connection" vars :test #'string=))))))
-                                    (if state (render-debugger state) (format nil "Not in the debugger~%")))))))))
+  "The image group's plain resources (its templates: DEFINE-RESOURCE-TEMPLATE)."
   (mcp:register-resource
    server
    (mcp:make-mcp-resource
@@ -183,36 +156,6 @@ notices, job ends), filtered by LEVEL."
   (declare (ignore level))
   (note-logs-wanted :state (server-state server)))
 
-(defmethod mcp:mcp-initialize :after ((server lisp-mcp-server) &key client-info &allow-other-keys)
-  "0.25.0 (#148): the client's name (clientInfo.name) is the caller the ui
-tools give ui-protocol for this session (UI-CALLER)."
-  (let ((name (and (hash-table-p client-info) (gethash "name" client-info))))
-    (when (and (stringp name) (plusp (length name)))
-      (let ((*state* (server-state server)))
-        (setf (space-client-name (current-space)) name)))))
-
-(defmethod mcp:subscribe-resource :around ((server lisp-mcp-server) uri &key)
-  "0.25.0 (#148): a subscription to lisp-ui://{run}/tree starts this session's
-watcher of the run (PREPARE-UI-WATCH). It ends by itself once the
-subscription, the session or the connection is gone."
-  (let ((start (let ((*state* (server-state server)))
-                 (prepare-ui-watch uri :server server))))
-    (multiple-value-prog1 (call-next-method)
-      (when start (funcall start)))))
-
-(defmethod mcp:listen-subscriptions :around ((server lisp-mcp-server) filters &key)
-  "0.25.0 (#148): subscriptions/listen (2026-07-28 era) with lisp-ui://{run}/tree
-among its resourceSubscriptions starts the same watcher of each such run as
-resources/subscribe does, once the listen is recorded. A run that cannot be
-watched refuses the listen, as it refuses a subscription."
-  (let* ((uris (and (hash-table-p filters) (gethash "resourceSubscriptions" filters)))
-         (starts (let ((*state* (server-state server)))
-                   (loop for uri in (and (typep uris 'sequence) (coerce uris 'list))
-                         for start = (and (stringp uri) (prepare-ui-watch uri :server server))
-                         when start collect start))))
-    (multiple-value-prog1 (call-next-method)
-      (mapc #'funcall starts))))
-
 (defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
 selects (see PARSE-TOOL-GROUPS; default all). ROOT is a directory, or a list
@@ -233,11 +176,6 @@ says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
                              (mcp:make-mcp-tool tool-name :description description
                                                           :input-schema (tool-schema tool-name schema)
                                                           :annotations annotations
-                                                          :handler (bounded-handler
-                                                                    tool-name
-                                                                    ;; 0.25.0 (#148): outside the job handler, in the request's thread
-                                                                    (ui-probing-handler
-                                                                     tool-name
-                                                                     (if (job-tool-p tool-name) (job-handler tool-name handler) handler))))))))
+                                                          :handler (bounded-handler tool-name (if (job-tool-p tool-name) (job-handler tool-name handler) handler)))))))
     (register-resources server)
     server))

@@ -362,6 +362,53 @@ is the default root; a Lisp-Mcp-Root must lie inside one of them."
   "True when any live image group is on."
   (and (intersection *image-groups* (state-tool-groups state)) t))
 
+;;; #159: resource templates, one form each, registered by group.
+
+(defvar *resource-templates* '()
+  "#159: (name group function) of each DEFINE-RESOURCE-TEMPLATE, in order of
+definition; FUNCTION makes the template.")
+
+(defparameter *resource-template-groups* '(:source :image :ui :jobs :output)
+  "#159: the order REGISTER-RESOURCES offers the groups' templates in.")
+
+(defun uri-template-variables (uri)
+  "Names of the {var} and {+var} variables of URI template URI, in order."
+  (loop with start = 0
+        for open = (position #\{ uri :start start)
+        while open
+        collect (let ((close (position #\} uri :start open)))
+                  (setf start close)
+                  (string-left-trim "+" (subseq uri (1+ open) close)))))
+
+(defmacro define-resource-template (uri (&key name group description complete) &body body)
+  "#159: the resource template URI, a text/plain resource of GROUP (one of
+*RESOURCE-TEMPLATE-GROUPS*). BODY runs with each URI variable bound (as a
+symbol of its name) to its value and gives the text; this server's errors
+become MCP errors. COMPLETE, a function (name value), completes a variable."
+  (let ((vars (gensym "VARS"))
+        (bindings (mapcar (lambda (v) (intern (string-upcase v))) (uri-template-variables uri))))
+    `(progn
+       (setf *resource-templates*
+             (append (remove ,name *resource-templates* :key #'first :test #'string=)
+                     (list (list ,name ,group
+                                 (lambda ()
+                                   (mcp:make-mcp-resource-template
+                                    ,uri :name ,name :mime-type "text/plain" :description ,description
+                                    ,@(when complete `(:complete ,complete))
+                                    :handler (lambda (uri ,vars)
+                                               (declare (ignore uri))
+                                               (resource-text
+                                                (lambda ()
+                                                  (let ,(loop for symbol in bindings
+                                                              for v in (uri-template-variables uri)
+                                                              collect `(,symbol (cdr (assoc ,v ,vars :test #'string=))))
+                                                    ,@body))))))))))
+       ,name)))
+
+(defun resource-group-on-p (group &key (state *state*))
+  "True when this server offers GROUP's resources: :IMAGE with an image tool group."
+  (if (eq group :image) (image-tools-p :state state) (group-on-p group :state state)))
+
 (defun resolve-project-path (path &key (state *state*) (must-exist t))
   "Absolute pathname for PATH (relative to the root, or absolute inside it).
 Containment is checked before existence, and again on the truename so a

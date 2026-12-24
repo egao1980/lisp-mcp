@@ -528,17 +528,11 @@ other connection whose image has it."
   (multiple-value-bind (conn name) (ui-resource-connection run)
     (second (ui-request conn name :tree :run run))))
 
-(defun register-ui-resources (server)
-  "lisp-ui://{run}/tree: the outline of a run's tree; a subscriber is told after each commit."
-  (mcp:register-resource-template
-   server
-   (mcp:make-mcp-resource-template
-    "lisp-ui://{run}/tree" :name "lisp-ui-tree" :mime-type "text/plain"
-    :description "Outline of a ui-protocol run's tree. Subscribe to be told when it changes."
-    :handler (lambda (uri vars)
-               (declare (ignore uri))
-               (resource-text (lambda ()
-                                (ui-tree-text (cdr (assoc "run" vars :test #'string=)))))))))
+(define-resource-template "lisp-ui://{run}/tree"
+    (:name "lisp-ui-tree" :group :ui
+     :description "Outline of a ui-protocol run's tree. Subscribe to be told when it changes.")
+  ;; a subscriber is told after each commit
+  (ui-tree-text run))
 
 (defun ui-tree-digest (conn name run last seconds)
   "One long poll: a digest of RUN's tree in the image of NAME (CONN), at once
