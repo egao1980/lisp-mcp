@@ -100,3 +100,37 @@
         "the next call runs")
     (ok (zerop (hash-table-count lisp-mcp::*running-calls*)) "no call left counted"))
   #-sbcl (skip "the heap guard is SBCL only"))
+
+(deftest file-in-no-repository-reads-a-narrow-scope
+  ;; #138: a file with no .git above it read the whole root, every Lisp file
+  ;; under a home-directory root
+  (with-project (root)
+    (let ((lisp-mcp::*state* (lisp-mcp::server-state *server*)))
+      (flet ((scope-p (name directory)
+               (equal (namestring (lisp-mcp::project-directory (truename (merge-pathnames name root))))
+                      (namestring (truename (merge-pathnames directory root))))))
+        (write-project-file root "loose/probe.lisp" *issue-137-file*)
+        (write-plain-files root 6)
+        (ok (scope-p "loose/probe.lisp" "") "a small root is read whole, as before")
+        (let ((lisp-mcp::*no-repository-file-limit* 3))
+          (ok (scope-p "loose/probe.lisp" "loose/") "a big root: the file's own directory")
+          (write-project-file root "sys/sys.asd" "(defsystem \"sys\")")
+          (write-project-file root "sys/src/a.lisp" "(defun a () 1)")
+          (ok (scope-p "sys/src/a.lisp" "sys/") "the nearest directory with an .asd")
+          (write-project-file root "repo/.git" "gitdir: elsewhere")
+          (write-project-file root "repo/sub/x.asd" "(defsystem \"x\")")
+          (write-project-file root "repo/sub/b.lisp" "(defun b () 2)")
+          (ok (scope-p "repo/sub/b.lisp" "repo/") "a repository still wins"))))))
+
+(deftest no-repository-check-lists-no-more-than-the-limit
+  ;; #138: deciding the scope stops listing once the root has more files than the limit
+  (with-project (root)
+    (write-project-file root "loose/probe.lisp" *issue-137-file*)
+    (write-plain-files root 40)
+    (let* ((lisp-mcp::*no-repository-file-limit* 5)
+           (lisp-mcp::*files-read* '())
+           (out (call "source-check" "path" "loose/probe.lisp")))
+      (ok (search "note opaque-syntax" out) out)
+      (ok (not (search "skipped" out)) "nothing to skip in its own directory")
+      (ok (notany (lambda (f) (search "/other/" (namestring f))) lisp-mcp::*files-read*)
+          (format nil "read ~{~A~^, ~}" lisp-mcp::*files-read*)))))
