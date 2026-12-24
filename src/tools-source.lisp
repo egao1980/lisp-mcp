@@ -194,12 +194,14 @@ with a note. The largest repositories in use (CCL, SBCL) stay under it.")
 under this fraction of the dynamic space (checked again after a full GC).")
 
 (defun heap-headroom-p ()
-  "True while the heap in use is under *PROJECT-HEAP-FRACTION* of the dynamic
-space, after a full GC when it is not."
+  "True while the heap in use is under *PROJECT-HEAP-FRACTION* of the heap's
+limit, after a full GC when it is not. A Lisp whose heap has no limit to
+measure against (Miser's grows; any Lisp not listed here) has room unless the
+fraction is 0, which no usage is under."
   #+sbcl
   (flet ((under () (< (sb-kernel:dynamic-usage) (* *project-heap-fraction* (sb-ext:dynamic-space-size)))))
     (or (under) (progn (sb-ext:gc :full t) (under))))
-  #-sbcl t)
+  #-sbcl (plusp *project-heap-fraction*))
 
 (defun make-read-budget ()
   "#137: a function of a project file, true while one scan may still read it:

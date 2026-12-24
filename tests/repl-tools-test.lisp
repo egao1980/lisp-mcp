@@ -45,7 +45,7 @@
   (with-project (root)
     (write-project-file root "demo.lisp" (format nil "(defun half (x) (/ x 2))~%"))
     (ok (search "No live image" (call "repl-eval" "code" "1")))
-    (ok (search "SBCL" (call "repl-spawn")))
+    (ok (search "common-lisp " (call "repl-spawn")))
     (unwind-protect
          (progn
            (ok (search "=> 3" (call "repl-eval" "code" "(+ 1 2)")))
@@ -56,7 +56,10 @@
            (ok (search "undefined variable" (edit "op" "replace" "path" "demo.lisp" "locator" "defun half"
                                                   "code" "(defun half (x) (/ x two))" "compile" t)
                        :test #'char-equal))
-           (edit "op" "replace" "path" "demo.lisp" "locator" "defun half" "code" "(defun half (x) (/ x 2))"
+           (edit "op" "replace" "path" "demo.lisp" "locator" "defun half"
+                 ;; the division is not a tail call: a Lisp that merges tail calls
+                 ;; would have no HALF frame left to show (#143)
+                 "code" "(defun half (x) (list (/ x 2)))"
                  "compile" t)
            (let ((debug (call "repl-eval" "code" "(half \"x\")")))
              (ok (search "DEBUGGER level 1" debug))
@@ -99,13 +102,13 @@
     (unwind-protect
          (progn
            (let ((list (call "repl-list")))
-             (ok (search "*swank-1: common-lisp SBCL" list))
+             (ok (search "*swank-1: common-lisp " list))
              (ok (search "context COMMON-LISP-USER" list))
              (ok (search "capabilities: eval output interrupt" list))
              (ok (search " xref " list)))
            ;; context is the package
-           (ok (search "=> \"SB-EXT\"" (call "repl-eval" "code" "(package-name *package*)" "context" "SB-EXT")))
-           (ok (search "=> \"SB-EXT\"" (call "repl-eval" "code" "(package-name *package*)" "package" "SB-EXT")))
+           (ok (search "=> \"COMMON-LISP\"" (call "repl-eval" "code" "(package-name *package*)" "package" "COMMON-LISP")))
+           (ok (search "=> \"COMMON-LISP\"" (call "repl-eval" "code" "(package-name *package*)" "context" "COMMON-LISP")))
            ;; cl:trace: the entries are in the evaluation's output
            (call "repl-eval" "code" "(defun twice (x) (* 2 x))")
            (ok (search "Tracing: " (call "repl-trace" "function" "twice")))
@@ -188,7 +191,7 @@
     (ok (search "slynk-1" (call "repl-spawn")))
     (unwind-protect
          (progn
-           (ok (search "*slynk-1: common-lisp SBCL" (call "repl-list")))
+           (ok (search "*slynk-1: common-lisp " (call "repl-list")))
            (ok (search "=> NIL" (call "repl-eval" "code" "(find-package \"SWANK\")")) "no SWANK package")
            (ok (search "=> NIL" (call "repl-eval" "code" "(find :swank *features*)")) "no :SWANK feature"))
       (call "repl-disconnect"))

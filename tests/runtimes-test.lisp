@@ -418,7 +418,7 @@ EVAL-WITHIN (seconds code) → (values text error-p answered-p)."
   (let ((ran (loop for spec in (other-runtimes)
                    when (apply #'spawn-eval-drop spec) collect (first spec))))
     (format t "~&    [#49 ~A] runtimes used before the Lisp image: ~:[none~;~:*~{~A~^, ~}~]~%" label ran))
-  (ok (search "SBCL" (rcall "lisp" "repl-spawn")) "a Lisp image spawned")
+  (ok (search "common-lisp " (rcall "lisp" "repl-spawn")) "a Lisp image spawned")
   (unwind-protect
        (progn
          (ok (search "*slynk-" (rcall "lisp" "repl-list")))
@@ -462,7 +462,11 @@ from ROOT."
           ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
           (format out "(let ((*standard-output* *error-output*)) (asdf:load-system \"lisp-mcp\"))~%")
           (format out "(lisp-mcp:main :args (list \"--root\" ~S~{ ~S~}))~%" (uiop:native-namestring root) args)))
-      (append lisp (list "--non-interactive" "--load" (uiop:native-namestring setup))))))
+      (append lisp
+              ;; SBCL: no debugger on stdin. Other Lisps take no such option
+              ;; (Miser runs the file and exits without --interactive).
+              (when (search "SBCL" (lisp-implementation-type)) (list "--non-interactive"))
+              (list "--load" (uiop:native-namestring setup))))))
 
 (defun client-caller (client &optional (timeout 300))
   "A *CALLER* over CLIENT: tools/call, signalling MCP-TIMEOUT after TIMEOUT s."
