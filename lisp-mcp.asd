@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.24.3"
+  :version "0.25.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -22,14 +22,20 @@
                (:version "cl-stack-pathlib" "0.25.1")
                ;; 0.14.0 (#43): which image tools tools/list shows is a Datalog program
                (:version "logic-protocol" "0.8.0")
-               (:version "logic-backend-datalog" "0.8.0"))
+               (:version "logic-backend-datalog" "0.8.0")
+               ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
+               ;; loaded through mcp-protocol; named here because tools-ui calls it
+               (:version "json-protocol" "0.2.0"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
   :properties (:cl-repo (:ci (:with ("swank" "slynk"
                                      ;; optional runtimes: looked up when repl-spawn asks
                                      "repl-backend-python" "repl-backend-shell"
-                                     "repl-backend-cdp" "repl-backend-powershell"))))
+                                     "repl-backend-cdp" "repl-backend-powershell"
+                                     ;; #148: the ui tools call it by name in the image; the
+                                     ;; tests load its headless backend and gallery there
+                                     "ui-protocol"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -44,6 +50,10 @@
                (:file "tools-edit")
                (:file "inspectors")
                (:file "tools-repl")
+               ;; 0.25.0 (#148): the ui tools; ui-image is their image side, sent as
+               ;; text and never loaded here
+               (:static-file "ui-image.lisp")
+               (:file "tools-ui")
                (:file "output")
                (:file "jobs")
                (:file "visibility")
@@ -68,7 +78,7 @@
   :components ((:file "http")))
 
 (defsystem "lisp-mcp/check"
-  :version "0.24.1"
+  :version "0.25.0"
   :description "lisp-check: reader check, lint and re-indent of Lisp sources for the shell and CI (compiler-style or JSON output, exit status)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -121,7 +131,9 @@
                ;; #117: nothing unasked reaches a client
                (:file "quiet-test")
                ;; #118: the single HTTP server
-               (:file "single-server-test"))
+               (:file "single-server-test")
+               ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
+               (:file "ui-tools-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

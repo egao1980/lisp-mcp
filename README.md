@@ -81,7 +81,7 @@ lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/st
 
 ## Tool groups
 
-`--tools GROUPS` (or `LISP_MCP_TOOLS`) picks what a server offers: a comma list of `source`, `edit`, `output`, `repl`, `debug`, `inspect`, `jobs`, or the presets `code` (= `source,edit,output`), `image` (= `repl,debug,inspect,jobs,output`) and `all` (the default). The server instructions cover only the groups that are on. The image resources (`repl://…`) and the image log messages come with the image groups, `lisp-source://` with `source`, `lisp-output://` with `output`. Without an image group, the image arguments of the source and edit tools (`live`, `compile`, `connection`) are left out of their schemas.
+`--tools GROUPS` (or `LISP_MCP_TOOLS`) picks what a server offers: a comma list of `source`, `edit`, `output`, `repl`, `debug`, `inspect`, `ui`, `jobs`, or the presets `code` (= `source,edit,output`), `image` (= `repl,debug,inspect,ui,jobs,output`) and `all` (the default). The server instructions cover only the groups that are on. The image resources (`repl://…`) and the image log messages come with the image groups, `lisp-ui://` with `ui` (0.25.0), `lisp-source://` with `source`, `lisp-output://` with `output`. Without an image group, the image arguments of the source and edit tools (`live`, `compile`, `connection`) are left out of their schemas.
 
 One binary then runs as two servers. An agent that loads only the static tools does not pay for the image ones:
 
@@ -93,7 +93,7 @@ One binary then runs as two servers. An agent that loads only the static tools d
 
 The two are separate processes: compile an edit with `repl-compile` on `lisp-image` (`compile: true` on an edit needs both groups in one server).
 
-**Catalog size.** `tools/list` is about 16.5 KB for all 51 tools (`--tool-list all`, or with a Lisp image connected; with no connection only the tools that need none are listed, see [Which tools are listed](#which-tools-are-listed-0140)) (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
+**Catalog size.** `tools/list` is about 19.4 KB for all 57 tools (0.25.0: the six `ui` tools add 2.5 KB; 0.24: 16.5 KB for 51) (`--tool-list all`, or with a Lisp image connected that has ui-protocol loaded; with no connection only the tools that need none are listed, see [Which tools are listed](#which-tools-are-listed-0140)) (0.4.1: 35 KB for 63; 0.9.1: 18.7 KB for 57). The `code` preset (`--tools code`) is 3.3 KB (0.11.0: 3318 bytes) (0.9.1: 5.3 KB). Common arguments (`path`, `locator`, `expected_hash`, `dry_run`, `compile`, `connection`, `symbol`, `package`, `context`, `verbose`, ...) carry no description in the schemas. The server instructions explain them, and the locator syntax, once. The test suite keeps a budget for the whole catalog and for each group.
 
 Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbook](https://github.com/egao1980/cl-stack/blob/main/docs/cookbooks/lisp-mcp.md).
 
@@ -104,6 +104,7 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 - **repl:** `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `repl-eval`, `repl-compile`, `repl-load-system`, `repl-run-tests`, `repl-interrupt`, `repl-output`, `repl-describe`, `repl-documentation`, `repl-arglist`, `repl-apropos`, `repl-complete`, `repl-macroexpand`, `repl-xref`, `repl-find-definitions`, `repl-threads`, `repl-trace`, `repl-channel-open`, `repl-channel-list`, `repl-channel-close`
 - **debugger:** `debug-state`, `debug-backtrace`, `debug-frame-locals`, `debug-frame-source`, `debug-eval-in-frame`, `debug-step`, `debug-invoke-restart`, `debug-return-from-frame`, `debug-restart-frame`
 - **inspector:** `inspect`, `inspect-part`, `inspect-action`, `inspect-back`, `inspect-condition`, `inspect-frame-var`, `inspect-history`
+- **ui** (0.25.0): `ui-list`, `ui-tree`, `ui-find`, `ui-act`, `ui-wait`, `ui-capture`: see [UI tools](#ui-tools-0250-148)
 - **output:** `output-read`
 - **jobs:** `job-list`, `job-status`, `job-wait`, `job-cancel`
 
@@ -205,17 +206,56 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 
 `tools/list` shows a tool when some live connection can run it ([#43](https://github.com/egao1980/lisp-mcp/issues/43)).
 
-- **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`.
-- **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool). Two connections with half each do not count.
+- **The rules are a Datalog program** (`logic-protocol` + `logic-backend-datalog`, `src/visibility.lisp`). Facts: `tool`, `needs` (the capability of each `repl-protocol` function the tool calls, from `define-tool :needs`), `lisp-only` (`repl-run-tests`), and per connection `connection`, `capability` (`repl-capabilities`) and `language`. 0.25.0 adds `needs-image` (what a tool needs of the image itself: the `ui` tools need `ui-protocol`, `ui-capture` also a run that can capture) and, per connection, `image-has` (what the image answered when the server last asked it; see [UI tools](#ui-tools-0250-148)).
+- **A tool is listed** when it needs nothing of a connection, or when one connection has every capability it needs (and is a Lisp image, for a Lisp-only tool; and its image has what the tool needs of it). Two connections with half each do not count.
 - **No connection** (`live`): the 16 tools that need none: `source-*`, `edit`, `output-read`, `repl-spawn`, `repl-connect`, `repl-list`, `repl-disconnect`, `job-*`.
 - **Changes.** `repl-spawn`, `repl-connect` and `repl-disconnect` update the facts. When the listed tools change, the server sends `notifications/tools/list_changed` (the `tools.listChanged` capability is declared).
 - **Dead images (0.14.2).** An image that exits or drops its socket loses its facts at once, so its tools leave the list (with `list_changed`). Swank and Slynk say so through repl-protocol 0.6.0's `:closed` event; for any backend, a call that fails with `repl-connection-error` on a closed connection does the same. The connection stays in `repl-list` as `DEAD: <reason>` until `repl-disconnect` removes it.
-- **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`).
+- **Why is a tool hidden?** `repl-list` names the hidden tools. `repl-list {"tool": "repl-xref"}` says why, from the program's proof: `repl-xref is hidden: it needs xref.` then one line per connection (`python-1: no xref`). For a `ui` tool: `ui-list is hidden: it needs eval, ui-protocol, a Common Lisp image.` and `slynk-1: no ui-protocol 0.3.0 or newer loaded`.
 - **A hidden tool can still be called** (clients cache lists). It answers as before: the capability error, or "No live image".
 - **`--tool-list MODE`** (or `LISP_MCP_TOOL_LIST`): `all` (every tool always; the executable's default since 0.17.0), `live`, `all-until-connected` (every tool until the first connection, then as `live`). `make-lisp-mcp-server` and `make-lisp-tools` take `:tool-list` (default `live`).
 - **Why `all` for the executable (0.17.0, [#82](https://github.com/egao1980/lisp-mcp/issues/82), [#83](https://github.com/egao1980/lisp-mcp/issues/83)).** Claude Code tells its agents that tools which leave the list are gone (`mcp__lisp-image__* no longer available`): after the last image disconnected, agents took the server for dropped. And a running subagent does not get tools that `list_changed` adds, so after its own `repl-spawn` it never saw `repl-eval`. With `all`, a tool no connection can run answers with a tool error (`No live image: call repl-spawn …`, or the capability it lacks). Pass `--tool-list live` for a client that honours `list_changed`.
 - **The agent tool source** (`lisp-mcp/agent`) lists the same way: `list-agent-tools` gives the tools `tools/list` would show, at each step; `tool-executable-p` still covers every offered tool.
-- **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
+- **Cost** (SBCL 2.6.11, arm64): loading `logic-protocol` and `logic-backend-datalog` from fasls 16 ms; building the program (88 facts, 10 rules; 0.25.0: 114 facts, 12 rules) 0.15 ms; a connect or disconnect 0.14 ms; a `tools/list` query 0.02 ms.
+
+## UI tools (0.25.0, [#148](https://github.com/egao1980/lisp-mcp/issues/148))
+
+The `ui` group drives [ui-protocol](https://github.com/egao1980/ui-protocol) programs running in the connected image: list the runs, read a run's tree, find a control, act on it, wait for a change. They are the MCP side of ui-protocol's agent access (cl-stack `docs/capabilities/ui.md`, "Agent access"). The tools call ui-protocol's exported functions by name in the image; lisp-mcp has no dependency on it.
+
+| Tool | Arguments | Calls | Result |
+|------|-----------|-------|--------|
+| `ui-list` | | `ui-runs` | one line per live run: name, title, backend, state, access; `No live UI runs` |
+| `ui-tree` | `run`, `path` (the root), `depth` | `ui-tree`, `ui-tree-text` | the outline, one node per line: `button "+" [main inc]`. `verbose: true`: the nodes as plists, with `:actions` and all the state |
+| `ui-find` | `run`, `role`, `name` (exact), `contains` (part of the name, any case), `class`, `within` (a path) | `ui-find` | one line per match: the path, then role, name and flags; `No match` |
+| `ui-act` | `run`, `path`, `action`, `value` | `ui-act` | the op count, the `changed` and `closed` paths, then the outline of each changed subtree |
+| `ui-wait` | the `ui-find` criteria, `timeout` (seconds, default 10) | `ui-wait-for` | the matches as `ui-find` prints them; a timeout is a tool error that says `timed out` |
+| `ui-capture` | `run`, `path` | `ui-capture` | the capture (see below) |
+
+- **`run`** is a run's name. It may be left out when the image has one live run. With several, or with a name that is not live, the answer is a tool error that lists the live runs.
+- **A path is a JSON array of keys**, strings or integers, as in `["main","items",2,"remove"]`. `ui-find`, `ui-wait` and `ui-act` print paths in exactly this form, so a line of a result is the `path` of the next call. This is the presentation: two controls with the same role and name differ by path, and acting on a path whose node is gone answers `missing`. The outline prints the same keys in brackets, `[main items 2 remove]`.
+- **`action`** is one of `click`, `change`, `toggle`, `select`, `sort`, `page`, `activate`, `submit`, `choose`, `cancel`, `dismiss`, `close`, `focus`. **`value`** is the action's one value: a string, a number, `true` / `false`, or an array of strings (the file names of `choose`).
+- **`role`** is the role's name (`button`). **`class`** is a class name read in `stack-ui` (`select-input`) or with its package (`my-app:gauge`); nothing is interned.
+- **Not actionable.** `ui-not-actionable` is a tool error (`isError`): the action, the path, the run and the reason word (`missing`, `hidden`, `disabled`, `no-handler`, `denied`, `unsupported`). For `denied` the text ends with what `policy-explain` says about the decision. The server never invokes `use-value` or `skip-action`, and never retries with another access level: the run's policy decides.
+- **Needs approval.** When the run's policy answers `:ask`, `ui-act` signals `ui-action-needs-approval`. The first time, the server invokes `deny`, so nothing happens, and asks the person through MCP elicitation: the `tools/call` result is `input_required` with one input request, id `approve`, method `elicitation/create`, whose params are a JSON object with a `message` naming the caller, the action, the path and the run. The client calls again with `inputResponses`; `{"approve": {"action": "accept"}}` runs the action with the `approve` restart, anything else is a tool error that says `declined`. A session on a protocol version without input requests (`2025-11-25`) cannot be asked: the answer is a tool error that says `needs approval` and that nobody could be asked. An agent cannot approve its own action: `ui-act` has no argument for it.
+- **The caller.** `stack-ui:*ui-agent*` is bound around every call to the MCP client's name (`clientInfo.name` of `initialize`; `lisp-mcp` for a session that never sent one), so ui-protocol's log line and `*ui-event-origin*` handlers name who acted.
+- **A run nobody drives.** A run whose UI thread has ended (a headless run made by one `repl-eval`) cannot answer: the tools say so at once (a tool error naming the UI thread), they do not wait for it.
+- **`ui-capture`** needs a backend with the `:capture` capability; elsewhere it is the `unsupported` tool error. This version returns the printed form of what `backend-capture` gives; image content is a follow-up.
+- **Listed when they can run.** The `ui` tools are listed (`live`) once a connected Lisp image has `ui-protocol` 0.3.0 or newer loaded, and `ui-capture` only while a live run's backend has `:capture`. The server asks the image when the connection is made, after `repl-load-system`, `repl-eval`, `repl-compile` and `repl-run-tests` on it, and on every `ui-list`; a change sends `notifications/tools/list_changed`. Called on an image without ui-protocol, a `ui` tool is a tool error that names `ui-protocol`.
+- **Resource `lisp-ui://{run}/tree`**: the outline of the run's whole tree, in the session's default connection (else in the one connection whose image has a run of that name). Subscribe to be told when it changes: the server watches the run with `ui-watch` while a session is subscribed and sends `notifications/resources/updated` after a commit, whoever caused it (a user, a timer, an agent, this server's `ui-act`). Commits that land together may share one notification. (Not `ui://`, which MCP Apps uses.)
+- **Group.** `--tools ui`; `ui` is part of the `image` and `all` presets, after `inspect`.
+
+```text
+ui-find {"run": "counter", "role": "button", "name": "+"}
+  ["main","inc"]  button "+"
+ui-act {"run": "counter", "path": ["main","inc"], "action": "click"}
+  click ["main","inc"] in counter: 2 ops
+  changed: ["main","count"] ["main","dec"]
+  text "Count: 1" [main count]
+  button "-" [main dec]
+ui-act {"run": "counter", "path": ["main","dec"], "action": "click"}     (a read-only run)
+  Not actionable: click ["main","dec"] in counter: denied
+  Decision: forbid. …
+```
 
 ## Resources and notifications
 
@@ -225,6 +265,7 @@ The image tools also drive Python, Node.js (or a browser page), a shell and Powe
 | `repl://{connection}/output` | output the image sent outside eval results; subscribe for updates |
 | `repl://{connection}/debugger` | innermost debugger level, or "Not in the debugger"; subscribe for updates |
 | `repl://connections` | live connections |
+| `lisp-ui://{run}/tree` | outline of a ui-protocol run's tree; subscribe for updates (see [UI tools](#ui-tools-0250-148)) |
 | `lisp-output://{id}` (`/lines/{start}-{end}`, `/grep/{+pattern}`) | stored text of a result that was cut short |
 
 Image output and debugger entries are also sent as log messages (`notifications/message`, logger `repl/<connection>`), but only once the client has set a level with `logging/setLevel`, and then filtered by that level (0.19.2). Without it they reach only the `repl://` resources. Project scans, `repl-load-system`, `repl-run-tests` and whole-file `repl-compile` report progress when the request has a `progressToken`. On stdio, notifications can arrive at any time. Over HTTP they travel in the SSE response of the request that caused them; output outside a request is not delivered there.

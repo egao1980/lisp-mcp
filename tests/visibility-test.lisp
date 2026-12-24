@@ -123,15 +123,15 @@
   (ok (signals (lisp-mcp::parse-tool-list "some") 'lisp-mcp::bad-argument))
   (with-project (root)
     (let ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tool-list :all)))
-      (ok (= 51 (length (listed))) "all: every tool")
+      (ok (= 57 (length (listed))) "all: every tool")
       (ok (not (search "Hidden" (call "repl-list"))))
       (ok (search "listed: the tool list mode is all" (call "repl-list" "tool" "repl-xref"))))
     (let ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tool-list "all-until-connected")))
-      (ok (= 51 (length (listed))) "all-until-connected: every tool with no connection")
+      (ok (= 57 (length (listed))) "all-until-connected: every tool with no connection")
       (add-fake :python "py")
       (ok (not (listed-p "repl-run-tests")) "then as live")
       (lisp-mcp::remove-connection "py")
-      (ok (= 51 (length (listed)))))))
+      (ok (= 57 (length (listed)))))))
 
 (defmacro with-notifications ((var) &body body)
   "Run BODY with VAR counting the notifications/tools/list_changed the server sends."
