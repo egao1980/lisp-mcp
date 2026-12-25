@@ -225,6 +225,8 @@ is STATE-BASE-ROOT, the default root.")
    (image-indentation :initform '() :accessor state-image-indentation
                       :documentation "(name . spec) hints sent by connected images.")
    (source-cache :initform nil :accessor state-source-cache)
+   (index-cache :initarg :index-cache :initform nil :reader state-index-cache
+                :documentation "#93: NIL, or the directory the code index of each root is kept in.")
    (outputs :initform '() :accessor state-outputs
             :documentation "STORED-OUTPUT objects, newest first.")
    (output-counter :initform 0 :accessor state-output-counter)
@@ -379,13 +381,24 @@ Signals BAD-ARGUMENT for an empty list or a root that is not an existing directo
              roots)
      :test #'uiop:pathname-equal :from-end t)))
 
-(defun make-state (&key (root (uiop:getcwd)) tool-groups tool-list)
+(defun index-cache-directory (designator)
+  "#93: DESIGNATOR (a pathname, a native namestring, NIL) as an absolute
+directory pathname, or NIL for NIL or a blank string."
+  (let ((p (if (stringp designator)
+               (let ((s (string-trim " " designator)))
+                 (and (plusp (length s)) (uiop:parse-native-namestring s)))
+               designator)))
+    (and p (uiop:ensure-directory-pathname (uiop:merge-pathnames* p (uiop:getcwd))))))
+
+(defun make-state (&key (root (uiop:getcwd)) tool-groups tool-list index-cache)
   "State rooted at ROOT: a directory, or a list of directories (#127) whose first
-is the default root; a Lisp-Mcp-Root must lie inside one of them."
+is the default root; a Lisp-Mcp-Root must lie inside one of them. #93: INDEX-CACHE
+(a directory, default NIL: off) keeps each root's code index in a file there."
   (let ((roots (root-truenames root)))
     (make-instance 'lisp-mcp-state :root (first roots) :roots roots
                                    :tool-groups (parse-tool-groups tool-groups)
-                                   :tool-list (parse-tool-list tool-list))))
+                                   :tool-list (parse-tool-list tool-list)
+                                   :index-cache (index-cache-directory index-cache))))
 
 (defun group-on-p (group &key (state *state*))
   (and (member group (state-tool-groups state)) t))

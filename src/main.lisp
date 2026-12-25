@@ -25,6 +25,8 @@ environment fallbacks and --help."
          (cli-option "attach" :string "HOST:PORT of a running Slynk or Swank server to attach at startup")
          (cli-option "backend" :choice "Wire of --attach (default slynk)" :choices '("slynk" "swank"))
          (cli-option "log" :string "The server's notes and stray stderr go to FILE (#117)")
+         (cli-option "index-cache" :string "Keep each root's code index in a file in DIR, so a restart does not read every file again (#93)"
+                                   :env "LISP_MCP_INDEX_CACHE")
          (cli-option "host" :string "HTTP host" :default "127.0.0.1")
          (cli-option "port" :integer "HTTP port" :default 7391)
          (cli-option "token-file" :string "HTTP bearer token: the first line of FILE (else $LISP_MCP_TOKEN)")
@@ -102,7 +104,8 @@ the old names). Each endpoint has its own sessions and images."
   (cons (cons "/mcp" server)
         (unless tools
           (let ((tool-list (or (getf opts :tool-list) *server-tool-list*)))
-            (prog1 (list (cons "/code" (make-lisp-mcp-server :root root :tools "code" :tool-list tool-list))
+            (prog1 (list (cons "/code" (make-lisp-mcp-server :root root :tools "code" :tool-list tool-list
+                                                             :index-cache (getf opts :index-cache)))
                          (cons "/image" (make-lisp-mcp-server :root root :tools "image" :tool-list tool-list)))
               ;; MAKE-LISP-MCP-SERVER set the globals to the last one made
               (setf *state* (server-state server) *server* server))))))
@@ -129,7 +132,8 @@ the old names). Each endpoint has its own sessions and images."
            (tools (let ((spec (getf opts :tools)))
                     (and spec (plusp (length (string-trim " " spec))) spec)))
            (server (make-lisp-mcp-server :root root :tools tools
-                                         :tool-list (or (getf opts :tool-list) *server-tool-list*))))
+                                         :tool-list (or (getf opts :tool-list) *server-tool-list*)
+                                         :index-cache (getf opts :index-cache))))
       (configure-output-limits :lines (getf opts :max-output-lines) :chars (getf opts :max-output-chars)
                                :verbose (getf opts :verbose))
       (alexandria:when-let ((backend (getf opts :spawn)))
