@@ -65,4 +65,4 @@ read root) and LIB, a directory outside it holding lib.lisp."
   (ok (equal (getf (parse-with '("--read-root" "/a" "--read-root" "/b")) :read-root) '("/a" "/b")))
   (ok (null (getf (parse-with '()) :read-root)) "none by default")
   (ok (search "--read-root" (with-output-to-string (*standard-output*)
-                               (lisp-mcp:main :args '("--help"))))))
+                              (lisp-mcp:main :args '("--help"))))))
