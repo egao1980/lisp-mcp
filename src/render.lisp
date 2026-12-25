@@ -133,6 +133,8 @@ comment blocks are listed where they are, with their comment:L locator."
 debugger state the job's result shows, so the job ends as :DEBUGGER. NIL elsewhere.")
 
 (defun render-debugger (state)
+  "Text of REPL-PROTOCOL debugger STATE: level, thread, condition, restarts and
+the top frames (*TERSE-FRAMES*, 12 with *VERBOSE*)."
   (when *job-debugger* (setf (car *job-debugger*) state))
   (with-text (s)
     ;; the thread id is always shown: repl-eval's thread takes it (repl-protocol 0.8.0)

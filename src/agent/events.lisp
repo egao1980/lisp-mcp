@@ -65,15 +65,15 @@
 ;;;   :debugger
 ;;;     <lisp-image-event kind="debugger" connection="C" thread="T" level="L">
 ;;;     C entered the debugger outside a tool call (thread T, level L).
-;;;     <LISP-MCP::RENDER-DEBUGGER of the state, not verbose, with
-;;;      LISP-MCP::*TERSE-FRAMES* bound to +IMAGE-EVENT-FRAMES+>
+;;;     <LISP-MCP:RENDER-DEBUGGER of the state, not verbose, with
+;;;      LISP-MCP:*TERSE-FRAMES* bound to +IMAGE-EVENT-FRAMES+>
 ;;;     The thread waits in the debugger until a restart is chosen: call debug-invoke-restart with connection "C" (debug-backtrace, debug-frame-locals and inspect-condition look first).
 ;;;     </lisp-image-event>
 ;;;   In :OBSERVE mode the last line before the closing tag is instead:
 ;;;     This source is in observe mode: it cannot choose a restart. Tell the user which restart you would choose and why.
 ;;;   :job
 ;;;     <lisp-image-event kind="job" connection="C" job="jN" state="done|failed|debugger">
-;;;     Job jN (<LISP-MCP::JOB-SUMMARY>) finished|failed|is in the debugger after S s:
+;;;     Job jN (<LISP-MCP:JOB-SUMMARY>) finished|failed|is in the debugger after S s:
 ;;;     <the job's result text, trailing newlines trimmed>
 ;;;     (debugger only, outside observe mode) Its request waits in the debugger until a restart is chosen: call debug-invoke-restart with connection "C" (debug-backtrace, debug-frame-locals and inspect-condition look first).
 ;;;     (debugger only, observe mode) the observe footer of :debugger
@@ -139,9 +139,9 @@ REPL-PROTOCOL:DEBUGGER-STATE) on CONNECTION (a name). OBSERVE: the observe
 mode footer instead of the restart one. Pure: no wire call."
   (let ((thread (repl:debugger-state-thread state))
         (level (repl:debugger-state-level state))
-        (rendered (let ((lm::*verbose* nil)
-                        (lm::*terse-frames* +image-event-frames+))
-                    (lm::render-debugger state)))) ; ends in LF
+        (rendered (let ((lm:*verbose* nil)
+                        (lm:*terse-frames* +image-event-frames+))
+                    (lm:render-debugger state)))) ; ends in LF
     (format nil "<~A kind=\"debugger\" connection=\"~A\" thread=\"~A\" level=\"~A\">~%~A entered the debugger outside a tool call (thread ~A, level ~A).~%~A~A~%</~A>~%"
             +image-event-tag+ connection thread level
             connection thread level
@@ -155,12 +155,12 @@ mode footer instead of the restart one. Pure: no wire call."
 (defun %job-event-text (connection job &key observe)
   "The :JOB event text (see the file header) for ended JOB on CONNECTION
 (a name, or NIL). OBSERVE: a job in the debugger gets the observe footer."
-  (let ((id (lm::job-id job))
-        (job-state (lm::job-state job)))
+  (let ((id (lm:job-id job))
+        (job-state (lm:job-state job)))
     (format nil "<~A kind=\"job\"~@[ connection=\"~A\"~] job=\"~A\" state=\"~(~A~)\">~%Job ~A (~A) ~A after ~D s:~%~A~%~@[~A~%~]</~A>~%"
             +image-event-tag+ connection id job-state
-            id (lm::job-summary job) (lm::job-end-phrase job-state) (lm::job-seconds job)
-            (string-right-trim '(#\Newline) (or (lm::job-result job) ""))
+            id (lm:job-summary job) (lm:job-end-phrase job-state) (lm:job-seconds job)
+            (string-right-trim '(#\Newline) (or (lm:job-result job) ""))
             (when (eq job-state :debugger)
               (if observe
                   +observe-footer+
@@ -173,7 +173,7 @@ mode footer instead of the restart one. Pure: no wire call."
 ;;; that decides whether an event is made, is under the state's lock;
 ;;; ON-IMAGE-EVENT runs after the lock is released.
 
-(defun %lock (tools) (lm::state-lock (lisp-tools-state tools)))
+(defun %lock (tools) (lm:state-lock (lisp-tools-state tools)))
 
 (defun %unowned-p (state)
   "True when no pending request owns debugger STATE: its continuations are NIL
@@ -261,24 +261,24 @@ ON-IMAGE-EVENT (it is not queued)."
 
 (defun %connection-name (state conn)
   "The name CONN is registered under in STATE, or NIL. Takes the state lock."
-  (and conn (lm::registered-name conn :state state)))
+  (and conn (lm:registered-name conn :state state)))
 
 (defun %job-event (tools job)
   "The job hook: detached JOB has ended."
-  (let ((name (%connection-name (lisp-tools-state tools) (lm::job-connection job))))
+  (let ((name (%connection-name (lisp-tools-state tools) (lm:job-connection job))))
     (%produce tools (make-instance 'image-event
                                    :kind :job :connection name
-                                   :job (lm::job-id job) :job-state (lm::job-state job)
+                                   :job (lm:job-id job) :job-state (lm:job-state job)
                                    :text (%job-event-text name job :observe (eq (lisp-tools-mode tools) :observe))))))
 
 (defun %install-image-hooks (tools)
   "Set the hooks of TOOLS' state (MAKE-LISP-TOOLS, with :IMAGE-EVENTS T);
-CLOSE-LISP-TOOLS clears them."
+CLOSE-LISP-TOOLS clears them (LISP-MCP:CLOSE-STATE)."
   (let ((state (lisp-tools-state tools)))
-    (bt2:with-lock-held ((lm::state-lock state))
-      (setf (lm::state-connection-hook state)
+    (bt2:with-lock-held ((lm:state-lock state))
+      (setf (lm:state-connection-hook state)
             (lambda (name kind data) (%connection-event tools name kind data))
-            (lm::state-job-hook state)
+            (lm:state-job-hook state)
             (lambda (job) (%job-event tools job))))
     tools))
 

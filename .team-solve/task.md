@@ -1,18 +1,20 @@
 ---
-system: lisp-mcp
-test-system: lisp-mcp/tests
+system: lisp-mcp/agent
+test-system: lisp-mcp/agent/tests
 brief: README.md
 ---
 
-Slice (lisp-mcp#172): read-only roots for the source tools.
+Slice (lisp-mcp#153): lisp-mcp/agent uses only lisp-mcp's exports.
 
-- `lisp-mcp:make-lisp-mcp-server :read-roots LIST` (default NIL). `lisp-mcp:main` takes `--read-root DIR`, repeatable, as a `:list` option (plist key `:read-root`), and `--help` lists it. No environment fallback.
-- `source-outline`, `source-read`, `source-check`: an absolute path inside a read root is accepted.
-- `edit`: such a path is a tool error whose text contains "read-only", and nothing is written.
-- `source-find-*` and `source-packages` do not scan read roots.
-- Without read roots nothing changes. `outside-every-root-is-refused` stays green ("outside").
-- Existing tests stay green.
+- Export from `lisp-mcp` the names in the README paragraph "In-process interface (#153)" (the same list as `*catalog-interface*` in tests/agent/interface-test.lisp). Each one has a docstring: a function's, a variable's, or `(setf (documentation …))` for struct accessors.
+- New `lisp-mcp:close-state` (see README). `close-lisp-tools` keeps its own `%closed` and event-queue bookkeeping, then calls `close-state`.
+- `src/agent/*.lisp` names no unexported lisp-mcp symbol: `lm::x` becomes `lm:x`.
+- Existing tests in `lisp-mcp/tests` and `lisp-mcp/agent/tests` stay green. Both must pass.
+- Versions: `lisp-mcp` 0.29.0 (now 0.28.0), `lisp-mcp/agent` 0.17.0 (now 0.16.0) and its `lisp-mcp` floor 0.29.0.
 
-Locked: the README bullet "Read-only roots (#172)"; tests/read-roots-test.lisp (`read-root-sources-are-readable`, `read-root-refuses-edits`, `read-roots-are-not-scanned`, `outside-every-root-is-refused`, `read-root-command-line`) and its component in lisp-mcp.asd. Version 0.29.0 in lisp-mcp.asd (the `lisp-mcp` system, now 0.28.0). If another contract lands first, take the next version.
+Locked: the README paragraph; tests/agent/interface-test.lisp (`lisp-mcp-exports-the-catalog-interface`, `agent-reads-no-lisp-mcp-internal`, `close-state-is-idempotent-and-drops-the-hooks`) and its component in lisp-mcp.asd.
 
-Known: the tests pass true names (`truename`). Today a path through a symlink to a file inside the root (macOS `/var/...` against a `/private/var/...` root) is refused as outside. That is a separate bug, lisp-mcp#175, not part of this slice.
+Known:
+- Every name in the list is already defined in lisp-mcp today. Only `close-state` is new.
+- Short names (`arg`, `job-id`, `*verbose*`) become external. Check that every package that `:use`s lisp-mcp (tests included) does not clash. Before exporting, search egao1980 dependents for `lisp-mcp::` uses (cl-stack-code loads lisp-mcp/agent).
+- Other contracts on this repo (#93, #151) also target 0.29.0. Whichever lands later takes the next version.

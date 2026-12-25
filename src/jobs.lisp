@@ -40,12 +40,21 @@
    (reported :initform nil :accessor job-reported
              :documentation "True once FINISH-JOB has sent the log message and run the hook: waiters wake then.")))
 
+;; #153: the readers lisp-mcp exports
+(setf (documentation 'job-id 'function) "JOB's id string (j1, j2 …), as job-status and job-wait take it."
+      (documentation 'job-state 'function) "JOB's state: :RUNNING, :DONE, :FAILED or :DEBUGGER (its request waits in the debugger)."
+      (documentation 'job-result 'function) "JOB's result text (bounded), or the report of the error that ended it; NIL while it runs."
+      (documentation 'job-connection 'function) "The connection JOB runs on, or NIL."
+      (documentation 'job-interrupt-thread 'function) "The image thread job-cancel interrupts for JOB (a channel's), or NIL for the newest worker.")
+
 (defun job-tool-p (name)
   "Seconds before a call of tool NAME continues as a job, or NIL: it never does."
   (alexandria:when-let ((tool (find-tool name)))
     (tool-def-job-timeout tool)))
 
-(defun job-running-p (job) (eq (job-state job) :running))
+(defun job-running-p (job)
+  "True while JOB runs (its state is :RUNNING)."
+  (eq (job-state job) :running))
 
 (defun job-end-phrase (state)
   "How a job that ended in STATE is told: finished, failed, is in the debugger."
@@ -59,6 +68,7 @@
   "The line a job that ended in the debugger is told with.")
 
 (defun job-seconds (job)
+  "Whole seconds JOB has run: until it ended, or until now while it runs."
   (round (- (or (job-finished job) (get-internal-real-time)) (job-started job))
          internal-time-units-per-second))
 
@@ -237,6 +247,33 @@ with the same tool and arguments is not started again."
           (mcp:json-object "type" "integer"
                            "description" (format nil "Default ~D s" timeout))))
   schema)
+
+(defun close-state (state)
+  "#153: shut STATE down. Clear the connection and job hooks, interrupt running
+jobs, then disconnect and remove every connection of the current session space:
+a spawned image is killed (see DISCONNECT-CONNECTION), an attached one keeps
+running. A REPL-ERROR on one connection is dropped and the rest are still
+closed. Idempotent. → NIL"
+  (let ((connections '()) (jobs '()))
+    ;; one hold: hooks off and both snapshots; no wire call under the lock
+    ;; (it is not recursive: REMOVE-CONNECTION takes it itself)
+    (bt2:with-lock-held ((state-lock state))
+      (setf (state-connection-hook state) nil
+            (state-job-hook state) nil
+            connections (loop for entry being the hash-values of (state-entries state)
+                              collect (cons (entry-name entry) (entry-connection entry)))
+            jobs (remove-if-not #'job-running-p (state-jobs state))))
+    ;; jobs first, then the connections they run on
+    (dolist (job jobs)
+      (when (job-connection job)
+        (handler-case (repl:repl-interrupt (job-connection job)
+                                           :thread (job-interrupt-thread job))
+          (repl:repl-error () nil))))
+    (loop for (name . conn) in connections
+          do (handler-case (disconnect-connection conn :kill t) ; kills only spawned images
+               (repl:repl-error () nil))
+             (remove-connection name :state state))
+    nil))
 
 ;;; Tools
 

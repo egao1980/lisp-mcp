@@ -17,4 +17,29 @@
            #:main
            ;; H4a form scanner (pure)
            #:form-resources
-           #:serve-http))
+           #:serve-http
+           ;; #153: the in-process interface (lisp-mcp/agent)
+           ;; catalog
+           #:tool-catalog #:find-tool
+           #:tool-def-name #:tool-def-description #:tool-def-schema
+           #:tool-def-group #:tool-def-annotations
+           #:tool-schema #:served-handler #:visible-tool-names
+           #:image-tools-p #:group-on-p #:server-instructions #:*server*
+           ;; state
+           #:make-state #:close-state #:state-lock #:state-jobs #:state-tool-groups
+           #:state-entries #:state-default-connection
+           #:state-connection-hook #:state-job-hook
+           ;; connections
+           #:find-connection #:connection-named #:entry-name #:entry-connection
+           #:registered-name #:connection-language #:note-connection-language
+           #:lisp-connection-p #:disconnect-connection #:remove-connection
+           #:process-stopped-p
+           ;; jobs
+           #:job-id #:job-state #:job-summary #:job-end-phrase #:job-seconds
+           #:job-result #:job-connection #:job-connection-of #:job-running-p
+           #:job-interrupt-thread
+           ;; arguments and conditions
+           #:arg #:arg-string #:arg-int #:arg-bool #:bad-argument #:lisp-mcp-error
+           ;; source and debugger text
+           #:read-project-file #:locate-in #:render-debugger
+           #:*verbose* #:*terse-frames*))

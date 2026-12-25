@@ -1,10 +1,10 @@
 (defsystem "lisp-mcp"
-  :version "0.30.0"
+  :version "0.31.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.5.2")
+               (:version "lisp-source-protocol" "0.5.3")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                (:version "repl-protocol" "0.14.5")
                ;; image spawn (project-image-command) and the wire symbols
@@ -88,7 +88,7 @@
   :license "MIT"
   ;; the static layer only: no MCP, Swank or HTTP, so a CI step loads little
   :depends-on ("alexandria"
-               (:version "lisp-source-protocol" "0.4.7")
+               (:version "lisp-source-protocol" "0.5.3")
                (:version "diff-protocol" "0.4.0")
                (:version "cl-stack-pathlib" "0.10.3")
                (:version "json-protocol" "0.2.0")
@@ -149,11 +149,11 @@
                       (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.16.0"
+  :version "0.17.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("lisp-mcp"
+  :depends-on ((:version "lisp-mcp" "0.31.0")
                (:version "ai-agent-protocol" "0.25.3")
                (:version "llm-protocol" "0.5.0")
                (:version "json-protocol" "0.2.0")
@@ -190,7 +190,9 @@
                (:file "bridge-live-test")
                (:file "bridge-agent-test")
                ;; 0.8.0
-               (:file "runtimes-test"))
+               (:file "runtimes-test")
+               ;; #153: the agent uses lisp-mcp's exports only
+               (:file "interface-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

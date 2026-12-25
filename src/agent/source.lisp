@@ -50,7 +50,7 @@ of a call (%PERMISSION-POLICY).")
    (package :initarg :package :initform "cl-user" :reader lisp-tools-package
             :documentation "Package for scanning code that names none.")
    (state :initarg :state :reader lisp-tools-state
-          :documentation "The LISP-MCP::LISP-MCP-STATE every call binds.")
+          :documentation "The LISP-MCP:LISP-MCP-STATE every call binds.")
    (closed :initform nil :accessor %closed :reader lisp-tools-closed-p)
    ;; H4b (src/agent/events.lisp)
    (image-events :initarg :image-events :initform t :reader lisp-tools-image-events-p
@@ -73,13 +73,13 @@ job tools as an ai-agent-protocol tool source."))
 
 (defun %entry (name)
   "lisp-mcp's TOOL-DEFINITION of NAME."
-  (lm::find-tool name))
+  (lm:find-tool name))
 
 (defun %catalog (state)
   "Tool names of STATE's groups, in lisp-mcp registration order."
-  (loop for tool in (lm::tool-catalog)
-        when (lm::group-on-p (lm::tool-def-group tool) :state state)
-          collect (lm::tool-def-name tool)))
+  (loop for tool in (lm:tool-catalog)
+        when (lm:group-on-p (lm:tool-def-group tool) :state state)
+          collect (lm:tool-def-name tool)))
 
 (declaim (ftype function %install-image-hooks)) ; events.lisp
 
@@ -94,25 +94,25 @@ MODE is :FULL or :OBSERVE. Unknown groups, tool names or
 modes → ERROR. H4b: IMAGE-EVENTS (default T) turns on IMAGE-EVENTs;
 ON-IMAGE-EVENT is called with (TOOLS EVENT) for each (see events.lisp).
 TOOL-LIST (0.14.0) is lisp-mcp's --tool-list: which of the tools
-LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
+LIST-AGENT-TOOLS shows (default lisp-mcp's, :LIVE)."
   (check-type mode (member :full :observe))
   (let ((dir (probe-file (uiop:ensure-directory-pathname root))))
     (unless (and dir (uiop:directory-pathname-p dir))
-      (lm::bad-argument "lisp-tools root ~A is not an existing directory" root))
-    (let* ((state (lm::make-state :root dir :tool-groups groups :tool-list tool-list)) ; unknown group → BAD-ARGUMENT
+      (lm:bad-argument "lisp-tools root ~A is not an existing directory" root))
+    (let* ((state (lm:make-state :root dir :tool-groups groups :tool-list tool-list)) ; unknown group → BAD-ARGUMENT
            (catalog (%catalog state)))
       (unless (or (eq tools :all) (listp tools))
-        (lm::bad-argument "lisp-tools :tools must be :ALL or a list of tool names, not ~S" tools))
+        (lm:bad-argument "lisp-tools :tools must be :ALL or a list of tool names, not ~S" tools))
       (dolist (name (if (eq tools :all) '() tools))
         (unless (member name catalog :test #'equal)
-          (lm::bad-argument "Unknown tool ~S for groups ~{~(~A~)~^, ~}" name (lm::state-tool-groups state))))
+          (lm:bad-argument "Unknown tool ~S for groups ~{~(~A~)~^, ~}" name (lm:state-tool-groups state))))
       ;; repl-spawn starts images through process-protocol, as the MCP server does
       (process-backend-uiop:use-uiop-process-backend)
       (let* ((policy (%permission-policy observe-allow))
              (source
                (make-instance 'lisp-tools
                               :root (lm:state-root state)
-                              :groups (lm::state-tool-groups state)
+                              :groups (lm:state-tool-groups state)
                               :names (remove-if-not (lambda (name)
                                                       (and (or (eq tools :all) (member name tools :test #'equal))
                                                            (or (eq mode :full) (%observe-offers-p policy name))))
@@ -166,9 +166,9 @@ runs on, when it is not a Lisp image; NIL for a Lisp image or no connection.
 The language is known from the spawn or attach (no wire call then); a
 connection that cannot say counts as :UNKNOWN, so its code is not trusted."
   (let* ((lm:*state* (lisp-tools-state tools))
-         (conn (lm::job-connection-of args))
+         (conn (lm:job-connection-of args))
          (language (and conn
-                        (handler-case (lm::connection-language conn)
+                        (handler-case (lm:connection-language conn)
                           (repl:repl-error () :unknown)))))
     (and language (not (eq language :common-lisp)) language)))
 
@@ -189,10 +189,10 @@ source's; (\"*\") for missing or blank code. 0.8.0: code for a session that is
 not a Lisp image is not Lisp to scan: its one resource is
 \"session:<language>:eval\" (%FOREIGN-CODE-RESOURCES), which is never
 observe-safe."
-  (let ((code (lm::arg-string args "code")))
+  (let ((code (lm:arg-string args "code")))
     (cond ((%blank-p code) (list "*"))
           ((%foreign-code-resources tools args))
-          (t (or (lm:form-resources code :package (or (lm::arg-string args "package")
+          (t (or (lm:form-resources code :package (or (lm:arg-string args "package")
                                                       (lisp-tools-package tools)))
                  (list "*"))))))
 
@@ -225,36 +225,36 @@ climbs out of it (agent-tools' convention)."
   "repl-compile: the file, then the scan of the located form in the package in
 effect at it, or of the whole file. On a session that is not a Lisp image:
 the file and \"session:<language>:eval\" (the file is that language's code)."
-  (let ((path (lm::arg-string args "path"))
+  (let ((path (lm:arg-string args "path"))
         (foreign (%foreign-code-resources tools args)))
     (cond ((%blank-p path) (list "*"))
           (foreign (cons (%path-resource tools path) foreign))
           (t
            (handler-case
                (let ((lm:*state* (lisp-tools-state tools)))
-                 (let ((parsed (lm::read-project-file path))
-                       (locator (lm::arg-string args "locator")))
+                 (let ((parsed (lm:read-project-file path))
+                       (locator (lm:arg-string args "locator")))
                    (cons (%path-resource tools path)
                          (if (%blank-p locator)
                              (lm:form-resources (src:source-string (src:parsed-source-text parsed)))
-                             (let ((node (lm::locate-in parsed locator)))
+                             (let ((node (lm:locate-in parsed locator)))
                                (lm:form-resources (src:node-text node)
                                                   :package (src:package-at parsed (src:node-start node))))))))
-             ((or lm::lisp-mcp-error src:lisp-source-error) ()
+             ((or lm:lisp-mcp-error src:lisp-source-error) ()
                (list (concatenate 'string "path:" path) "lisp:*")))))))
 
 (defun %edit-items (args)
   "The edit call's items (0.10.0: one edit tool, a list of ops), each a copy
 with the call's path as its default path. Not a list of objects → NIL."
-  (let ((edits (lm::arg args "edits"))
-        (path (lm::arg-string args "path")))
+  (let ((edits (lm:arg args "edits"))
+        (path (lm:arg-string args "path")))
     (when (and (or (vectorp edits) (listp edits)) (not (stringp edits)))
       (loop for item in (coerce edits 'list)
             when (hash-table-p item)
               collect (let ((copy (make-hash-table :test #'equal)))
                         (maphash (lambda (k v) (setf (gethash (string k) copy) v)) item)
-                        (when (and path (%blank-p (lm::arg-string copy "path"))
-                                   (not (string-equal (lm::arg-string copy "op" "") "rename-symbol")))
+                        (when (and path (%blank-p (lm:arg-string copy "path"))
+                                   (not (string-equal (lm:arg-string copy "op" "") "rename-symbol")))
                           (setf (gethash "path" copy) path))
                         copy)))))
 
@@ -268,11 +268,11 @@ item's code scan."
       (when (null items) (add "*"))
       (dolist (item items)
         (let ((paths (remove nil (mapcar (lambda (key)
-                                           (let ((p (lm::arg-string item key)))
+                                           (let ((p (lm:arg-string item key)))
                                              (and (not (%blank-p p)) (%path-resource tools p))))
                                          '("path" "target_path")))))
           (mapc #'add (or paths (list "*")))))
-      (when (lm::arg-bool args "compile")
+      (when (lm:arg-bool args "compile")
         (dolist (item items)
           (mapc #'add (%edit-compile-resources tools item)))))
     (nreverse out)))
@@ -283,22 +283,22 @@ of `code` in the package in effect where it lands (SRC:PACKAGE-AT the located
 form: its start, or its end for op insert after it, the default), as the edit
 compiles it and as repl-compile scans (#17). No locatable form →
 %CODE-RESOURCES (the call's package or the source's)."
-  (let ((code (lm::arg-string args "code"))
-        (path (lm::arg-string args "path"))
-        (locator (lm::arg-string args "locator")))
+  (let ((code (lm:arg-string args "code"))
+        (path (lm:arg-string args "path"))
+        (locator (lm:arg-string args "locator")))
     (if (or (%blank-p code) (%blank-p path) (%blank-p locator))
         (%code-resources tools args)
         (or (handler-case
                 (let* ((lm:*state* (lisp-tools-state tools))
-                       (parsed (lm::read-project-file path))
-                       (node (lm::locate-in parsed locator))
-                       (after (and (string-equal (lm::arg-string args "op" "") "insert")
-                                   (not (string-equal (lm::arg-string args "where" "after")
+                       (parsed (lm:read-project-file path))
+                       (node (lm:locate-in parsed locator))
+                       (after (and (string-equal (lm:arg-string args "op" "") "insert")
+                                   (not (string-equal (lm:arg-string args "where" "after")
                                                       "before"))))
                        (offset (if after (src:node-end node) (src:node-start node))))
                   (or (lm:form-resources code :package (src:package-at parsed offset))
                       (list "*")))
-              ((or lm::lisp-mcp-error src:lisp-source-error) () nil))
+              ((or lm:lisp-mcp-error src:lisp-source-error) () nil))
             (%code-resources tools args)))))
 
 (defun %restart-name (name)
@@ -310,9 +310,9 @@ compiles it and as repl-compile scans (#17). No locatable form →
 
 (defun %restart-resources (tools args)
   (let* ((state (lisp-tools-state tools))
-         (index (lm::arg-int args "restart"))
-         (conn (handler-case (lm::find-connection (lm::arg-string args "connection") state)
-                 (lm::lisp-mcp-error () nil)))
+         (index (lm:arg-int args "restart"))
+         (conn (handler-case (lm:find-connection (lm:arg-string args "connection") state)
+                 (lm:lisp-mcp-error () nil)))
          (debugger (and conn index (repl:repl-debugger-state conn)))
          (restarts (and debugger (repl:debugger-state-restarts debugger)))
          (restart (and restarts (>= index 0)
@@ -333,13 +333,13 @@ repl-spawn of one is \"image:spawn:<backend>\", repl-connect to one is
 \"image:<backend>:<host>:<port>\" or \"image:<backend>:<url>\". A Swank or
 Slynk attach stays \"image:<host>:<port>\"."
   (flet ((path-of (key)
-           (let ((p (lm::arg-string args key)))
+           (let ((p (lm:arg-string args key)))
              (and (not (%blank-p p)) (%path-resource tools p)))))
     (cond ((member name '("repl-eval" "debug-eval-in-frame" "debug-return-from-frame") :test #'string=)
            (%code-resources tools args))
           ((string= name "inspect")
-           (if (%blank-p (lm::arg-string args "code"))
-               (let ((result (lm::arg-int args "result")))
+           (if (%blank-p (lm:arg-string args "code"))
+               (let ((result (lm:arg-int args "result")))
                  (if result (list (format nil "inspect:~D" result)) (list "*")))
                (%code-resources tools args)))
           ((string= name "repl-compile") (%compile-resources tools args))
@@ -347,26 +347,26 @@ Slynk attach stays \"image:<host>:<port>\"."
           ((%prefix-p "source-" name)
            (let ((p (path-of "path"))) (if p (list p) (list "*"))))
           ((member name '("repl-load-system" "repl-run-tests") :test #'string=)
-           (let ((system (lm::arg-string args "system"))
+           (let ((system (lm:arg-string args "system"))
                  (foreign (%foreign-language tools args)))
              (cond ((%blank-p system) (list "*"))
                    (foreign (list (format nil "session:~(~A~):load:~A" foreign system)))
                    (t (list (concatenate 'string "system:" (string-downcase system)))))))
           ((string= name "debug-invoke-restart") (%restart-resources tools args))
           ((string= name "repl-spawn")
-           (let ((backend (lm::arg-string args "backend" "swank")))
+           (let ((backend (lm:arg-string args "backend" "swank")))
              (list (if (member backend '("swank" "slynk") :test #'string-equal)
                        "image:spawn"
                        (format nil "image:spawn:~(~A~)" backend)))))
           ((string= name "repl-connect")
-           (let* ((port (lm::arg-int args "port"))
-                  (url (lm::arg-string args "url"))
-                  (backend (lm::arg-string args "backend" "swank"))
+           (let* ((port (lm:arg-int args "port"))
+                  (url (lm:arg-string args "url"))
+                  (backend (lm:arg-string args "backend" "swank"))
                   ;; #47: an attach to a session that is not Lisp names its backend
                   (prefix (if (member backend '("swank" "slynk") :test #'string-equal)
                               "image:"
                               (format nil "image:~(~A~):" backend))))
-             (cond (port (list (format nil "~A~A:~D" prefix (lm::arg-string args "host" "127.0.0.1") port)))
+             (cond (port (list (format nil "~A~A:~D" prefix (lm:arg-string args "host" "127.0.0.1") port)))
                    ((not (%blank-p url)) (list (concatenate 'string prefix url)))
                    (t (list "*")))))
           (t (list "*")))))
@@ -430,9 +430,9 @@ OBSERVE: the observe gate (only an :OBSERVE source)."
     (when (%read-kind-p name) (push '(read-kind) facts))
     (cond ((member name +code-tools+ :test #'string=)
            (cond ((null args) (push '(bad-arguments) facts))
-                 ((and (string= name "inspect") (%blank-p (lm::arg-string args "code"))))
+                 ((and (string= name "inspect") (%blank-p (lm:arg-string args "code"))))
                  (t (setf resources (%code-resources tools args)))))
-          ((and (string= name "edit") args (lm::arg-bool args "compile"))
+          ((and (string= name "edit") args (lm:arg-bool args "compile"))
            (let ((items (%edit-items args)))
              (if items
                  (setf resources (loop for item in items append (%edit-compile-resources tools item)))
@@ -451,7 +451,7 @@ OBSERVE: the observe gate (only an :OBSERVE source)."
 
 (defun %read-kind-p (name)
   "Tool NAME is read kind (lisp-mcp's readOnlyHint)."
-  (and (lm::tool-def-annotations (%entry name)) t))
+  (and (lm:tool-def-annotations (%entry name)) t))
 
 (defun %observe-decision (policy name)
   "POLICY's decision on offering tool NAME in :OBSERVE mode."
@@ -537,10 +537,10 @@ handler."
   "After an :OBSERVE repl-connect: make the new (default) connection, when it
 is a Lisp image, stop being the image's default for unowned debuggers."
   (let* ((state (lisp-tools-state tools))
-         (conn (let ((name (bt2:with-lock-held ((lm::state-lock state))
-                             (lm::state-default-connection state))))
-                 (and name (lm::connection-named name :state state)))))
-    (when (and conn (lm::lisp-connection-p conn :state state))
+         (conn (let ((name (bt2:with-lock-held ((lm:state-lock state))
+                             (lm:state-default-connection state))))
+                 (and name (lm:connection-named name :state state)))))
+    (when (and conn (lm:lisp-connection-p conn :state state))
       (handler-case (repl:repl-eval conn +keep-owner-default-form+ :package "CL-USER")
         (error (e) (warn "lisp-tools: could not keep the image owner's default connection: ~A" e))))))
 
@@ -566,46 +566,29 @@ conditions (wire errors) pass through."
                  :message (format nil "lisp-tools offers no tool ~S" name))))
     (let ((args (%decode-arguments arguments)))
       (%observe-gate tools name args)
-      (let* ((wrapped (lm::served-handler (%entry name))))
+      (let* ((wrapped (lm:served-handler (%entry name))))
         (handler-case (let ((lm:*state* state)
-                            (lm::*server* nil))
+                            (lm:*server* nil))
                         (prog1 (funcall wrapped args)
                           (when (and (equal name "repl-connect") (eq (lisp-tools-mode tools) :observe))
                             (%keep-owner-default tools))))
-          ((or lm::lisp-mcp-error src:lisp-source-error) (c)
+          ((or lm:lisp-mcp-error src:lisp-source-error) (c)
             (error 'agent:tool-input-error :message (princ-to-string c))))))))
 
 (defun close-lisp-tools (tools)
-  "Disconnect every connection (killing spawned images and waiting, at most
-LISP-MCP::*IMAGE-EXIT-TIMEOUT* seconds each, for them to exit; attached ones
-keep running), interrupt running jobs, and refuse later calls. Idempotent.
-→ NIL"
-  (let ((state (lisp-tools-state tools))
-        (connections '())
-        (jobs '()))
-    (bt2:with-lock-held ((lm::state-lock state))
+  "Disconnect every connection (killing spawned images and waiting, at most the
+image exit timeout each, for them to exit; attached ones keep running),
+interrupt running jobs, and refuse later calls. Idempotent. → NIL"
+  (let ((state (lisp-tools-state tools)))
+    (bt2:with-lock-held ((lm:state-lock state))
       (when (%closed tools) (return-from close-lisp-tools nil))
-      ;; H4b: the queue goes, and no event is made after this (the hooks
-      ;; are off, and every producer re-checks CLOSED under this lock)
+      ;; H4b: the queue goes, and no event is queued after this: every
+      ;; producer re-checks CLOSED under this lock (CLOSE-STATE turns the
+      ;; hooks off)
       (setf (%closed tools) t
-            (%events tools) '()
-            (lm::state-connection-hook state) nil
-            (lm::state-job-hook state) nil
-            connections (loop for entry being the hash-values of (lm::state-entries state)
-                              collect (cons (lm::entry-name entry) (lm::entry-connection entry)))
-            jobs (remove-if-not #'lm::job-running-p (lm::state-jobs state))))
-    ;; One dead wire must not keep the other images alive: a REPL-ERROR on
-    ;; one connection is dropped and the rest are still closed.
-    (dolist (job jobs)
-      (when (lm::job-connection job)
-        (handler-case (repl:repl-interrupt (lm::job-connection job)
-                                           :thread (lm::job-interrupt-thread job))
-          (repl:repl-error () nil))))
-    (loop for (name . conn) in connections
-          do (handler-case (lm::disconnect-connection conn :kill t) ; kills only spawned images
-               (repl:repl-error () nil))
-             (lm::remove-connection name :state state))
-    nil))
+            (%events tools) '()))
+    ;; #153: the state's own shutdown, outside the lock (it is not recursive)
+    (lm:close-state state)))
 
 (defun lisp-tools-connection-info (tools &optional connection)
   "#46: what connection CONNECTION of TOOLS (a name; default: the source's
@@ -619,17 +602,17 @@ started). NIL when there is no such connection. A closed connection is
 :SPAWNED T :STOPPED T), without a call into it. Otherwise this is a call into
 the session: a failure signals REPL-PROTOCOL:REPL-ERROR."
   (let* ((lm:*state* (lisp-tools-state tools))
-         (conn (handler-case (lm::find-connection connection lm:*state*)
-                 (lm::lisp-mcp-error () nil)))
-         (name (and conn (lm::registered-name conn))))
+         (conn (handler-case (lm:find-connection connection lm:*state*)
+                 (lm:lisp-mcp-error () nil)))
+         (name (and conn (lm:registered-name conn))))
     (when conn
       (let ((process (repl:connection-process conn)))
         (cond ((not (repl:repl-connected-p conn)) (list :name name :closed t))
-              ((lm::process-stopped-p process) (list :name name :spawned t :stopped t))
+              ((lm:process-stopped-p process) (list :name name :spawned t :stopped t))
               (t (let* ((info (repl:repl-connection-info conn))
                         (language (or (repl:connection-info-language info) :unknown)))
                    (when name
-                     (lm::note-connection-language name language))
+                     (lm:note-connection-language name language))
                    (list :name name
                          :language language
                          :implementation (repl:connection-info-implementation info)
@@ -643,12 +626,12 @@ the session: a failure signals REPL-PROTOCOL:REPL-ERROR."
   "Text for the agent's instructions: lisp-mcp's server instructions for the
 source's groups, without the MCP resources line; :OBSERVE adds a line that
 starts with \"OBSERVE MODE\"."
-  (let* ((text (lm::server-instructions :state (lisp-tools-state tools)))
+  (let* ((text (lm:server-instructions :state (lisp-tools-state tools)))
          (lines (remove-if (lambda (line) (alexandria:starts-with-subseq "Resources:" line))
                            (uiop:split-string text :separator '(#\Newline)))))
     (format nil "~{~A~^~%~}~@[~%~A~]~@[~%~A~]" lines
             (and (lisp-tools-image-events-p tools)
-                 (lm::image-tools-p :state (lisp-tools-state tools))
+                 (lm:image-tools-p :state (lisp-tools-state tools))
                  (if (eq (lisp-tools-mode tools) :observe)
                      "IMAGE EVENTS: a user turn that starts with <lisp-image-event> reports what an image did outside a tool call (a thread entered the debugger, or a detached job jN ended); look with debug-state, debug-backtrace or job-status and tell the user which restart you would choose."
                      "IMAGE EVENTS: a user turn that starts with <lisp-image-event> reports what an image did outside a tool call (a thread entered the debugger, or a detached job jN ended); answer it with the debug tools (debug-invoke-restart with its connection) or job-status."))
@@ -673,13 +656,13 @@ its server offers them for the source's groups), in catalog order. 0.14.0
 need none). The others can still be called."
   (declare (ignore context))
   (let* ((lm:*state* (lisp-tools-state source))
-         (visible (lm::visible-tool-names)))
+         (visible (lm:visible-tool-names)))
     (loop for name in (lisp-tools-names source)
           for entry = (%entry name)
           when (member name visible :test #'string=)
             collect (llm:make-llm-tool :name name
-                                       :description (lm::tool-def-description entry)
-                                       :parameters (lm::tool-schema name (%copy-schema (lm::tool-def-schema entry)))))))
+                                       :description (lm:tool-def-description entry)
+                                       :parameters (lm:tool-schema name (%copy-schema (lm:tool-def-schema entry)))))))
 
 (defmethod agent:tool-executable-p ((source lisp-tools) name &key context)
   (declare (ignore context))

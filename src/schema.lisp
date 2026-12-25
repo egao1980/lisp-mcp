@@ -56,6 +56,8 @@ spelling; absent or null gives DEFAULT."
     (if (or (eq v :absent) (member v '(:null))) default v)))
 
 (defun arg-bool (args name &optional default)
+  "NAME's boolean value in ARGS: NIL for JSON false, T for any other value, else
+DEFAULT when absent."
   (let ((v (arg args name :absent)))
     (cond ((eq v :absent) default)
           ((json-false-p v) nil)
@@ -74,6 +76,8 @@ that is one integer (#156: \"12abc\" is refused), else DEFAULT when absent."
           (t (bad-argument "~A must be an integer" name)))))
 
 (defun arg-string (args name &optional default)
+  "NAME's value in ARGS as a string (a non-string is printed with PRINC), else
+DEFAULT when absent or null."
   (let ((v (arg args name)))
     (cond ((null v) default)
           ((stringp v) v)
