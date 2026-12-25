@@ -65,7 +65,7 @@ ASDF registry. `+Q` keeps Quicklisp out: Roswell's `-Q` turns it on.
 
 ## One server for every session (0.22.0, [#118](https://github.com/egao1980/lisp-mcp/issues/118))
 
-One long-lived process over `--transport http` on loopback serves both tool sets to every client session. Clients connect by URL; images live in the server, so a dropped client or a reconnect keeps them.
+One long-lived process over `--transport http` on loopback serves both tool sets to every client session. Clients connect by URL; images live in the server, so a dropped client or a reconnect keeps them. Since 0.27.0 ([#85](https://github.com/egao1980/lisp-mcp/issues/85)) it serves on the stack's own HTTP/1.1 server, `http-server-backend-async` (io-socket, event-backend-libuv), not hunchentoot; a caller of `serve-http` that set `http-server-protocol:*http-server-backend*` keeps its backend.
 
 ```sh
 lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/state/lisp-mcp/token \
@@ -115,6 +115,8 @@ Step-by-step sessions (edit → compile → debug → inspect): [cl-stack cookbo
 - **jobs:** `job-list`, `job-status`, `job-wait`, `job-cancel`
 
 **Spawned images.** `repl-spawn` (and `--spawn`) starts `ros +Q run --` (no Quicklisp) in the root. When the root is a cl-repo project (an `.asd` at its top) and `cl-repo` is on `PATH`, the image runs under `cl-repo run --`: cl-repo syncs the project, and the image's ASDF registry has the project and the systems cl-repo installed for it, with cl-repo's fasl root, so `repl-load-system` and `repl-run-tests` of the project work. That spawn may take up to 600 s (the sync). An explicit `command` is used as given. `directory` (0.15.0, #71) starts the session in a directory under the root instead: the image's working directory, and the cl-repo project when it has an `.asd` at its top, so a repo inside a workspace gets a live image without the workspace root's sync. It is relative to the root (or absolute inside it), must exist, and may not leave the root (`..`, a symlink out). Without cl-repo the registry has only the server (swank / slynk) and the child's own configuration (`CL_SOURCE_REGISTRY`). The image starts with SIGTTIN and SIGTTOU ignored (0.7.5, repl-protocol 0.2.10, #37): it runs in a background process group on the server's terminal, where a tty read or a terminal-mode change used to stop it and its launcher (state T) until they were killed. A stopped image (ps state T, from SIGSTOP or anything else) is reported, not waited on: `repl-list` shows it as `STOPPED`, and `job-status` / `job-wait` of its jobs say so at once.
+
+**Miser and attached images (0.27.0).** On Miser, Slynk and Swank need Miser 0.4.0 or later: an older one (0.1.0) ends `repl-spawn` with "needs Miser 0.4.0 or later" and the `MISER-EXT` symbols it lacks (repl-backend-slynk / -swank 0.3.2, [#167](https://github.com/egao1980/lisp-mcp/issues/167)). `repl-disconnect kill=true` stops only an image this server spawned; for one reached with `repl-connect` the result says nothing was killed and gives its pid ([#168](https://github.com/egao1980/lisp-mcp/issues/168)).
 
 **`edit`.** Arguments: `edits` (required, one or more items), `path` (the items' default), `dry_run`, `compile`, `connection`. Each item has an `op` and that op's fields, plus an optional `path` and `expected_hash`:
 

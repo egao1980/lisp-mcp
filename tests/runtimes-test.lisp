@@ -85,8 +85,8 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
 (defun roswell-has-impl-p (impl)
   "True when Roswell is on PATH and lists IMPL (\"miser/0.1.0\") as installed."
   (and (nth-value 1 (repl-protocol:find-program "ros"))
-       (let ((text (uiop:run-program '("ros" "list" "installed") :output :string
-                                                                   :error-output nil :ignore-error-status t)))
+       (let ((text (uiop:run-program '("ros" "list" "installed")
+                                     :output :string :error-output nil :ignore-error-status t)))
          (and text (search impl text)))))
 
 (deftest old-miser-names-the-miser-it-needs
