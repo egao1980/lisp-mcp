@@ -12,6 +12,8 @@
            #:resolve-project-path
            #:parse-locator
            #:path-outside-root
+           #:path-in-read-only-root
+           #:offending-read-root
            #:unknown-connection
            #:no-connection
            #:main

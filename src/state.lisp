@@ -34,7 +34,8 @@ result text."))
              (format s "~A is outside the project root ~A" (offending-path c) (offending-root c)))))
 
 (define-condition path-in-read-only-root (path-outside-root)
-  ((read-root :initarg :read-root :reader offending-read-root))
+  ((read-root :initarg :read-root :reader offending-read-root
+              :documentation "The read root the path lies in (a namestring)."))
   (:report (lambda (c s)
              (format s "~A is in the read-only root ~A: only source-outline, source-read and source-check take it"
                      (offending-path c) (offending-read-root c))))
