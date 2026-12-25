@@ -56,6 +56,8 @@
 (defun http-call (app id method params &optional name)
   "POST one request to APP; → list of decoded SSE message payloads."
   (let ((response (funcall app (list :request-method :post :path-info "/"
+                                     :content-type
+                                     "application/json"
                                      :raw-body (request id method params)
                                      :headers (http-headers method name)))))
     (values (mapcar (lambda (chunk)
