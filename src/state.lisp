@@ -30,6 +30,14 @@ get the serving thread's values instead.")
   (:report (lambda (c s)
              (format s "~A is outside the project root ~A" (offending-path c) (offending-root c)))))
 
+(define-condition path-in-read-only-root (path-outside-root)
+  ((read-root :initarg :read-root :reader offending-read-root))
+  (:report (lambda (c s)
+             (format s "~A is in the read-only root ~A: only source-outline, source-read and source-check take it"
+                     (offending-path c) (offending-read-root c))))
+  (:documentation "#172: a path that writes (edit) or is not a read tool's lies in a read root
+and outside the session's root. A PATH-OUTSIDE-ROOT, so its handlers still see it."))
+
 (define-condition unknown-connection (lisp-mcp-error)
   ((name :initarg :name :reader connection-name)
    (elsewhere :initarg :elsewhere :initform '() :reader unknown-connection-elsewhere
@@ -213,6 +221,9 @@ server), and gives a running subagent no tool that list_changed adds.")
   ((root :initarg :root :accessor state-base-root
          :documentation "Directory pathname every tool path is resolved against, unless the
 session narrowed it (STATE-ROOT).")
+   (read-roots :initarg :read-roots :initform '() :reader state-read-roots
+               :documentation "#172: directory truenames source-outline, source-read and source-check
+may read by absolute path; edit refuses them; never scanned. Server-wide.")
    (roots :initarg :roots :reader state-roots
           :documentation "#127: directory truenames bounding a Lisp-Mcp-Root, in order; the first
 is STATE-BASE-ROOT, the default root.")
@@ -390,12 +401,15 @@ directory pathname, or NIL for NIL or a blank string."
                designator)))
     (and p (uiop:ensure-directory-pathname (uiop:merge-pathnames* p (uiop:getcwd))))))
 
-(defun make-state (&key (root (uiop:getcwd)) tool-groups tool-list index-cache)
+(defun make-state (&key (root (uiop:getcwd)) read-roots tool-groups tool-list index-cache)
   "State rooted at ROOT: a directory, or a list of directories (#127) whose first
-is the default root; a Lisp-Mcp-Root must lie inside one of them. #93: INDEX-CACHE
-(a directory, default NIL: off) keeps each root's code index in a file there."
+is the default root; a Lisp-Mcp-Root must lie inside one of them. #172:
+READ-ROOTS, a list of directories (default none), the read tools may read.
+#93: INDEX-CACHE (a directory, default NIL: off) keeps each root's code index
+in a file there."
   (let ((roots (root-truenames root)))
     (make-instance 'lisp-mcp-state :root (first roots) :roots roots
+                                   :read-roots (and read-roots (root-truenames read-roots))
                                    :tool-groups (parse-tool-groups tool-groups)
                                    :tool-list (parse-tool-list tool-list)
                                    :index-cache (index-cache-directory index-cache))))
@@ -454,35 +468,53 @@ become MCP errors. COMPLETE, a function (name value), completes a variable."
   "True when this server offers GROUP's resources: :IMAGE with an image tool group."
   (if (eq group :image) (image-tools-p :state state) (group-on-p group :state state)))
 
-(defun resolve-project-path (path &key (state *state*) (must-exist t))
+(defun path-inside-p (pathname directory)
+  "True when PATHNAME's name starts with DIRECTORY's and has no up or back step."
+  (let ((name (namestring pathname))
+        (prefix (namestring directory)))
+    (and (>= (length name) (length prefix))
+         (string= prefix name :end2 (length prefix))
+         (not (member :up (pathname-directory pathname)))
+         (not (member :back (pathname-directory pathname)))
+         (not (search "/../" name)))))
+
+(defun path-bound (pathname &key (state *state*))
+  "#172: the directory bounding PATHNAME: the session root when it holds it (the
+session root wins), else the read root that does, else NIL."
+  (let ((root (state-root state)))
+    (if (path-inside-p pathname root)
+        root
+        (find-if (lambda (r) (path-inside-p pathname r)) (state-read-roots state)))))
+
+(defun resolve-project-path (path &key (state *state*) (must-exist t) (access :write))
   "Absolute pathname for PATH (relative to the root, or absolute inside it).
 Containment is checked before existence, and again on the truename so a
 symlink cannot point outside the root. #175: a path that is outside by its
 spelling but inside once resolved (an absolute path through a symlink, such
 as macOS /var -> /private/var) is inside: the file's true name, or for a file
-not made yet its directory's."
+not made yet its directory's. #172: with ACCESS :READ an absolute path inside
+a read root is accepted too (checked the same way against that read root);
+with the default :WRITE such a path signals PATH-IN-READ-ONLY-ROOT."
+  (check-type access (member :read :write))
   (let* ((root (state-root state))
          (root-name (namestring root))
-         (full (uiop:merge-pathnames* (uiop:parse-native-namestring path) root)))
-    (flet ((inside-p (p)
-             (let ((name (namestring p)))
-               (and (>= (length name) (length root-name))
-                    (string= root-name name :end2 (length root-name))
-                    (not (member :up (pathname-directory p)))
-                    (not (member :back (pathname-directory p)))
-                    (not (search "/../" name)))))
-           (resolved (p)
+         (full (uiop:merge-pathnames* (uiop:parse-native-namestring path) root))
+         (bound (path-bound full :state state)))
+    (flet ((resolved (p)
              (or (probe-file p)
                  (let ((directory (probe-file (uiop:pathname-directory-pathname p))))
                    (and directory (merge-pathnames (file-namestring p) directory))))))
-      (unless (inside-p full)
+      (unless bound
         (let ((true (resolved full)))
-          (if (and true (inside-p true))
+          (setf bound (and true (path-bound true :state state)))
+          (if bound
               (setf full true)
               (error 'path-outside-root :path path :root root-name))))
+      (unless (or (uiop:pathname-equal bound root) (eq access :read))
+        (error 'path-in-read-only-root :path path :root root-name :read-root (namestring bound)))
       (let ((true (probe-file full)))
         (cond (true
-               (unless (inside-p true) (error 'path-outside-root :path path :root root-name))
+               (unless (path-inside-p true bound) (error 'path-outside-root :path path :root root-name))
                true)
               (must-exist (bad-argument "No such file: ~A" path))
               (t full))))))
@@ -509,10 +541,22 @@ Edits, locators and source-check read the files there, not every file under
 a root that holds many repositories. #138: with no .git below the root, the
 root when it has one; else the nearest directory with an .asd; else the root
 if it holds at most *NO-REPOSITORY-FILE-LIMIT* Lisp files, else PATHNAME's
-own directory (a home-directory root holds thousands)."
+own directory (a home-directory root holds thousands). #172: a file in a read
+root (outside the session root) gets the nearest directory up to that read
+root with .git, else with an .asd, else its own: never the session root."
   (let* ((root (state-root state))
          (own (uiop:pathname-directory-pathname pathname))
+         (bound (path-bound pathname :state state))
          (system nil))
+    (when (and bound (not (uiop:pathname-equal bound root)))
+      (loop for dir = own then (uiop:pathname-parent-directory-pathname dir)
+            while (uiop:subpathp dir bound)
+            when (probe-file (merge-pathnames ".git" dir))
+              do (return-from project-directory dir)
+            when (and (null system) (asd-directory-p dir))
+              do (setf system dir)
+            until (uiop:pathname-equal dir bound))
+      (return-from project-directory (or system own)))
     (loop for dir = own then (uiop:pathname-parent-directory-pathname dir)
           while (and (uiop:subpathp dir root) (not (uiop:pathname-equal dir root)))
           when (probe-file (merge-pathnames ".git" dir))

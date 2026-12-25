@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.29.0"
+  :version "0.30.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -141,7 +141,9 @@
                ;; #157: the command line
                (:file "cli-test")
                ;; #93: the code index on disk; uses index-test's and cli-test's helpers
-               (:file "index-cache-test"))
+               (:file "index-cache-test")
+               ;; #172: read-only roots; uses cli-test's helpers
+               (:file "read-roots-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

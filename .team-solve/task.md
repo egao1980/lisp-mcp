@@ -4,12 +4,15 @@ test-system: lisp-mcp/tests
 brief: README.md
 ---
 
-Slice (lisp-mcp#93): the code index (#91) kept on disk, so a restart does not read every file again.
+Slice (lisp-mcp#172): read-only roots for the source tools.
 
-- `lisp-mcp:make-lisp-mcp-server :index-cache DIR` (default NIL, off). `lisp-mcp:main` takes `--index-cache DIR`, env fallback `LISP_MCP_INDEX_CACHE`; `--help` lists it.
-- One file per root in DIR, written before the tool that changed the index returns; loaded when the server's index is first made.
-- Header (first form): `(:lisp-mcp-index :version V :lisp L :root R ...)`; V = `(asdf:component-version (asdf:find-system "lisp-mcp"))`. A mismatched or unreadable file is ignored (no error) and written again.
-- Entries trusted only when date and size match (same `stable-date-p` rules). Read with `*read-eval*` nil.
-- Without `:index-cache` nothing changes; every existing test keeps passing.
+- `lisp-mcp:make-lisp-mcp-server :read-roots LIST` (default NIL). `lisp-mcp:main` takes `--read-root DIR`, repeatable, as a `:list` option (plist key `:read-root`), and `--help` lists it. No environment fallback.
+- `source-outline`, `source-read`, `source-check`: an absolute path inside a read root is accepted.
+- `edit`: such a path is a tool error whose text contains "read-only", and nothing is written.
+- `source-find-*` and `source-packages` do not scan read roots.
+- Without read roots nothing changes. `outside-every-root-is-refused` stays green ("outside").
+- Existing tests stay green.
 
-Locked: the README paragraph "Index on disk (#93)"; tests in tests/index-cache-test.lisp (`index-cache-warm-start`, `index-cache-reads-changed-files-again`, `index-cache-off-by-default`, `index-cache-ignores-a-stale-or-broken-file`, `index-cache-command-line`). Version 0.29.0 in lisp-mcp.asd (the `lisp-mcp` system, now 0.28.0).
+Locked: the README bullet "Read-only roots (#172)"; tests/read-roots-test.lisp (`read-root-sources-are-readable`, `read-root-refuses-edits`, `read-roots-are-not-scanned`, `outside-every-root-is-refused`, `read-root-command-line`) and its component in lisp-mcp.asd. Version 0.29.0 in lisp-mcp.asd (the `lisp-mcp` system, now 0.28.0). If another contract lands first, take the next version.
+
+Known: the tests pass true names (`truename`). Today a path through a symlink to a file inside the root (macOS `/var/...` against a `/private/var/...` root) is refused as outside. That is a separate bug, lisp-mcp#175, not part of this slice.
