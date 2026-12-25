@@ -98,7 +98,7 @@
                (:file "check")))
 
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" (:version "rove-fixtures" "0.1.2") "usocket" "bordeaux-threads"
                "babel"
                ;; #118: the client side of the HTTP tests (the stack's own HTTP client)
                "http-protocol"
@@ -167,7 +167,7 @@
 
 (defsystem "lisp-mcp/agent/tests"
   :depends-on ("lisp-mcp/agent" "lisp-mcp" "ai-agent-protocol" "llm-protocol" "json-protocol"
-               "mcp-protocol" "repl-protocol" "process-protocol" "alexandria" "bordeaux-threads" "event-protocol" "event-backend-libuv" "rove")
+               "mcp-protocol" "repl-protocol" "process-protocol" "alexandria" "bordeaux-threads" "event-protocol" "event-backend-libuv" "rove" (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/agent"
   :serial t
   :components ((:file "package")

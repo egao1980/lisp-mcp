@@ -56,11 +56,17 @@ and the call's (*CALL-KEYS*)."
                (when (>= attempt 40) (error e))
                (sleep 0.25)))))
 
+(rove-fixtures:deffixture project-root ()
+  "A fresh directory under the temporary directory, deleted afterwards (#141)."
+  (let ((root (uiop:ensure-directory-pathname
+               (merge-pathnames (format nil "lisp-mcp-test-~D/" (random 1000000 (make-random-state t)))
+                                (uiop:temporary-directory)))))
+    (ensure-directories-exist root)
+    (rove-fixtures:yield root)
+    (delete-project-root root)))
+
 (defmacro with-project ((root) &body body)
-  `(let* ((,root (uiop:ensure-directory-pathname
-                  (merge-pathnames (format nil "lisp-mcp-test-~D/" (random 1000000 (make-random-state t)))
-                                   (uiop:temporary-directory))))
-          (*server* (progn (ensure-directories-exist ,root)
-                      (lisp-mcp:make-lisp-mcp-server :root ,root))))
-     (unwind-protect (progn ,@body)
-       (delete-project-root ,root))))
+  "Run BODY with ROOT a fresh project directory and *SERVER* a server rooted there."
+  `(rove-fixtures:with-fixture (,root project-root)
+     (let ((*server* (lisp-mcp:make-lisp-mcp-server :root ,root)))
+       ,@body)))
