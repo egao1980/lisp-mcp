@@ -25,6 +25,8 @@
            #:tool-def-group #:tool-def-annotations
            #:tool-schema #:served-handler #:visible-tool-names
            #:image-tools-p #:group-on-p #:server-instructions #:*server*
+           ;; #184: every tool group, and the repl-spawn backends
+           #:*tool-groups* #:*backends*
            ;; state
            #:make-state #:close-state #:state-lock #:state-jobs #:state-tool-groups
            #:state-entries #:state-default-connection
@@ -33,7 +35,7 @@
            #:find-connection #:connection-named #:entry-name #:entry-connection
            #:registered-name #:connection-language #:note-connection-language
            #:lisp-connection-p #:disconnect-connection #:remove-connection
-           #:process-stopped-p
+           #:process-stopped-p #:connections-snapshot
            ;; jobs
            #:job-id #:job-state #:job-summary #:job-end-phrase #:job-seconds
            #:job-result #:job-connection #:job-connection-of #:job-running-p

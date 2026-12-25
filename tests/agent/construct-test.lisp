@@ -4,20 +4,20 @@
 
 (defun catalog-names (groups)
   "lisp-mcp's tool names in its registration order, for GROUPS (keywords)."
-  (loop for tool in (lisp-mcp::tool-catalog)
-        when (member (lisp-mcp::tool-def-group tool) groups)
-          collect (lisp-mcp::tool-def-name tool)))
+  (loop for tool in (lisp-mcp:tool-catalog)
+        when (member (lisp-mcp:tool-def-group tool) groups)
+          collect (lisp-mcp:tool-def-name tool)))
 
 (defun read-kind-p (name)
   "True when lisp-mcp registered NAME as a read tool (readOnlyHint)."
-  (and (lisp-mcp::tool-def-annotations (lisp-mcp::find-tool name)) t))
+  (and (lisp-mcp:tool-def-annotations (lisp-mcp:find-tool name)) t))
 
 (deftest construct-defaults
   (with-tools (tools root) '()
     (ok (lisp-tools-p tools))
     (ok (equal (namestring root) (namestring (lisp-tools-root tools))))
-    (ok (equal lisp-mcp::*tool-groups* (lisp-tools-groups tools)))
-    (ok (equal (catalog-names lisp-mcp::*tool-groups*) (lisp-tools-names tools)))
+    (ok (equal lisp-mcp:*tool-groups* (lisp-tools-groups tools)))
+    (ok (equal (catalog-names lisp-mcp:*tool-groups*) (lisp-tools-names tools)))
     (ok (eq :full (lisp-tools-mode tools)))
     (ok (null (lisp-tools-observe-allow tools)))
     (ok (eq t (lisp-tools-needs-approval tools)))
@@ -57,7 +57,7 @@
     (ok (eq :observe (lisp-tools-mode tools)))
     (let ((names (lisp-tools-names tools)))
       (ok (equal (remove-if-not (lambda (n) (or (read-kind-p n) (member n +observe-tools+ :test #'string=)))
-                                (catalog-names lisp-mcp::*tool-groups*))
+                                (catalog-names lisp-mcp:*tool-groups*))
                  names)
           "read tools plus the observe tools, in catalog order")
       (ok (member "repl-eval" names :test #'string=))
@@ -74,7 +74,7 @@
       (ok (every (lambda (d) (equal "object" (gethash "type" (llm:llm-tool-parameters d)))) descs))
       (let* ((eval (find "repl-eval" descs :key #'llm:llm-tool-name :test #'string=))
              (props (gethash "properties" (llm:llm-tool-parameters eval))))
-        (ok (equal (lisp-mcp::tool-def-description (lisp-mcp::find-tool "repl-eval"))
+        (ok (equal (lisp-mcp:tool-def-description (lisp-mcp:find-tool "repl-eval"))
                    (llm:llm-tool-description eval))
             "lisp-mcp's description")
         (ok (gethash "code" props))

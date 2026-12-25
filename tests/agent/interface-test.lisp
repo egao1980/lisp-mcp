@@ -27,7 +27,7 @@
     (:function "BAD-ARGUMENT") (:condition "LISP-MCP-ERROR")
     ;; source and debugger text
     (:function "READ-PROJECT-FILE") (:function "LOCATE-IN") (:function "RENDER-DEBUGGER")
-    (:variable "*VERBOSE*") (:variable "*TERSE-FRAMES*"))
+    (:variable "*VERBOSE*") (:variable "*TERSE-FRAMES*") (:variable "*TOOL-GROUPS*") (:variable "*BACKENDS*") (:function "CONNECTIONS-SNAPSHOT"))
   "#153: what lisp-mcp exports for lisp-mcp/agent (and any other in-process user).")
 
 (deftest lisp-mcp-exports-the-catalog-interface
@@ -61,6 +61,39 @@
                                     ((consp x) (walk (car x)) (walk (cdr x))))))
                      (walk form))))))
     (ok (null internal) (format nil "lisp-mcp internals read: ~{~A~^, ~}" (sort internal #'string<)))))
+
+(defparameter *tested-packages*
+  '("lisp-mcp" "lisp-mcp/agent" "repl-protocol" "repl" "ai-agent-protocol" "a"
+    "llm-protocol" "llm" "json-protocol" "json" "mcp-protocol" "process-protocol")
+  "#184: packages (and the tests' nicknames for them) of the systems these tests use.")
+
+(defun double-colon-uses (text)
+  "The PACKAGE:: prefixes of *TESTED-PACKAGES* in TEXT, each once."
+  (let ((found '()))
+    (dolist (name *tested-packages* (nreverse found))
+      (let ((needle (format nil "~A::" name)))
+        (loop for start = (search needle text :test #'char-equal)
+                then (search needle text :test #'char-equal :start2 (1+ start))
+              while start
+              when (or (zerop start)
+                       (not (let ((c (char text (1- start))))
+                              (or (alphanumericp c) (find c "-/.*+%_~")))))
+                do (pushnew needle found :test #'string=)
+                   (return))))))
+
+(deftest agent-tests-read-only-exports
+  ;; #184: these tests are another system too: no PACKAGE:: of what they test
+  (let ((uses '())
+        (directory (merge-pathnames "tests/agent/" (asdf:system-source-directory "lisp-mcp"))))
+    (dolist (file (directory (merge-pathnames "*.lisp" directory)))
+      (dolist (use (double-colon-uses (uiop:read-file-string file)))
+        (push (format nil "~A: ~(~A~)" (pathname-name file) use) uses)))
+    (ok (null uses) (format nil "internals read: ~{~A~^, ~}" (sort uses #'string<))))
+  (ok (eq :external (nth-value 1 (find-symbol "LISP-TOOLS-STATE" "LISP-MCP/AGENT")))
+      "lisp-mcp/agent exports lisp-tools-state")
+  (ok (null (double-colon-uses "(x:: lisp-mcp-probe::answer my-app::y)")) "other packages pass")
+  (ok (equal (list (format nil "~A::" "repl"))
+             (double-colon-uses (format nil "(~A::find-program x)" "repl"))) "a nickname counts"))
 
 (deftest close-state-is-idempotent-and-drops-the-hooks
   ;; #153: CLOSE-STATE interrupts running jobs, disconnects every connection

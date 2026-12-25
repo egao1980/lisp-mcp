@@ -43,7 +43,7 @@
 (deftest live-close-kills-spawned-images
   (with-tools (tools root) '()
     (tool tools "repl-spawn")
-    (let ((connections (mapcar #'cdr (lisp-mcp::connections-snapshot :state (lisp-mcp/agent::lisp-tools-state tools)))))
+    (let ((connections (mapcar #'cdr (lisp-mcp:connections-snapshot :state (lisp-tools-state tools)))))
       (ok (= 1 (length connections)))
       (close-lisp-tools tools)
       (ok (notany #'repl:repl-connected-p connections))
@@ -87,7 +87,7 @@
   (format nil "(defpackage #:lisp-mcp-probe (:use #:cl))~%(in-package #:lisp-mcp-probe)~%(defun answer () (alexandria:iota 3))~%"))
 
 (deftest live-spawn-loads-cl-repo-project
-  (if (not (nth-value 1 (repl-protocol::find-program repl:*cl-repo-program*)))
+  (if (not (nth-value 1 (repl:find-program repl:*cl-repo-program*)))
       (skip "cl-repo is not on PATH")
       (with-tools (tools root) `(("lisp-mcp-probe.asd" ,+probe-asd+) ("probe.lisp" ,+probe-lisp+))
         (ok (has "common-lisp " (tool tools "repl-spawn")))

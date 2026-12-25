@@ -53,6 +53,7 @@
    ;; conditions
    #:observe-mode-refused
    #:lisp-tools-connection-info
-   #:observe-mode-refused-explanation))
+   #:observe-mode-refused-explanation
+   #:lisp-tools-state))
 
 (in-package #:lisp-mcp/agent)

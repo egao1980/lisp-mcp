@@ -9,7 +9,7 @@
   "NIL when one of PROGRAMS is on PATH and the backend SYSTEM is installed (and
 not older than its floor in *BACKENDS*), else the reason to skip."
   (let ((found (asdf:find-system system nil))
-        (floor (fifth (find system lisp-mcp::*backends* :key #'second :test #'equal))))
+        (floor (fifth (find system lisp-mcp:*backends* :key #'second :test #'equal))))
     (cond ((notany (lambda (p) (nth-value 1 (repl:find-program p))) programs)
            (format nil "~{~A~^ / ~} is not on PATH" programs))
           ((not found)
@@ -30,7 +30,7 @@ not older than its floor in *BACKENDS*), else the reason to skip."
 
 (deftest missing-backend-system-is-a-tool-input-error
   (with-tools (tools root) '()
-    (let* ((lisp-mcp::*backends* '(("python" "repl-backend-nonesuch" "MAKE-NONESUCH-BACKEND" :command)))
+    (let* ((lisp-mcp:*backends* '(("python" "repl-backend-nonesuch" "MAKE-NONESUCH-BACKEND" :command)))
            (c (failure (tool tools "repl-spawn" "backend" "python"))))
       (ok (typep c 'a:tool-input-error))
       (ok (has "needs the system repl-backend-nonesuch" (message c)))
