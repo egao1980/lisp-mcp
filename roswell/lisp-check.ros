@@ -10,8 +10,16 @@ exec ros +Q -- $0 "$@"
 
 (progn
   ;; stdout carries the findings (or JSON): load output goes to stderr.
+  ;; A dependency ASDF cannot find (plain `ros +Q` sees no cl-repo install)
+  ;; is a one-line message and exit 3, not a backtrace.
   (let ((*standard-output* *error-output*))
-    (asdf:load-system "lisp-mcp/check" :verbose nil)))
+    (handler-case (asdf:load-system "lisp-mcp/check" :verbose nil)
+      (asdf:missing-component (c)
+        (format *error-output* "lisp-check: cannot load lisp-mcp/check: ~A~%~
+Run it where its dependencies are installed: cl-repo run -- ros +Q -- ~A ARGS~%"
+                (remove #\Newline (princ-to-string c))
+                (or *load-truename* "lisp-check.ros"))
+        (uiop:quit 3)))))
 
 (defpackage :ros.script.lisp-check
   (:use :cl))

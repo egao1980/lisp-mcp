@@ -347,9 +347,9 @@ lisp-check format [--check | --write] [--diff] [--json] PATH...
 - PATH is a file or a directory: its `.lisp` and `.asd` files, hidden directories, `.cl-repository` and `.qlot` skipped.
 - `check`: reader errors, paren imbalances and the lint rules (`unused-variable`, `missing-in-package`, `undefined-export`, `missing-docstring`, `asd-missing-component`; all by default). Lint sees the packages of every file given. One line per finding, `file:line:column: severity: message [rule]`; `--json` gives `{"files": N, "findings": [{"file", "line", "column", "severity", "rule", "message"}]}`.
 - `format`: re-indents every top-level form as the edit tool does (standard table plus the macros the files define). `--check` (the default) lists files that would change, `--diff` shows how, `--write` saves them. Comments and the text between forms are kept; a file with reader problems is skipped. Formatting is idempotent.
-- Exit status: 0 clean, 1 findings / unformatted or skipped files, 2 bad command line.
+- Exit status: 0 clean, 1 findings / unformatted or skipped files, 2 bad command line, 3 `lisp-mcp/check` cannot load (a dependency ASDF does not find).
 
-Run it with `roswell/lisp-check.ros`, or from any image: `(lisp-mcp/check:run '("check" "src/"))` returns the exit status, `lisp-mcp/check:main` exits with it.
+Run it with `cl-repo run -- ros +Q -- roswell/lisp-check.ros check src/` (plain `ros +Q` sees no cl-repo install and exits 3), or from any image: `(lisp-mcp/check:run '("check" "src/"))` returns the exit status, `lisp-mcp/check:main` exits with it.
 
 **CI step.** In a project CI (the canned workflows' `cl-repo` call, [cl-repository](https://github.com/egao1980/cl-repository)):
 
