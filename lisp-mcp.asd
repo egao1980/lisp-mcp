@@ -190,7 +190,9 @@
                (:file "bridge-live-test")
                (:file "bridge-agent-test")
                ;; 0.8.0
-               (:file "runtimes-test"))
+               (:file "runtimes-test")
+               ;; #153: the agent uses lisp-mcp's exports only
+               (:file "interface-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
