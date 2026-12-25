@@ -99,8 +99,6 @@ the images of an ended session wait to be adopted before they are stopped
 (NIL: kept). → the http-server-protocol server; HTTP-SERVER-PROTOCOL:STOP ends it."
   (check-type token (or null string))
   (check-type orphan-timeout (or null (real 0)))
-  (unless http-server-protocol:*http-server-backend*
-    (http-server-backend-hunchentoot:use-hunchentoot-backend))
   (let* ((endpoints (loop for (path . server) in (if (listp servers) servers (list (cons path servers)))
                           do (setf (state-session-timeout (server-state server)) session-timeout)
                           collect (list path server
@@ -117,4 +115,9 @@ the images of an ended session wait to be adopted before they are stopped
          (destructuring-bind (lines chars verbose) limits
            (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
              (answer-http-request env endpoints expected orphan-timeout)))))
-     :host host :port port)))
+     :host host :port port
+     ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
+     ;; unless the caller picked a backend
+     :backend
+     (or http-server-protocol:*http-server-backend*
+         (http-server-backend-async:make-async-backend)))))

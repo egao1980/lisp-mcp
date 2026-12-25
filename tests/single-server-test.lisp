@@ -78,6 +78,12 @@ one), stopped after."
       (ok (notany (lambda (name) (search "ironclad" name)) closure)
           (format nil "no ironclad in the load closure of ~A" system)))))
 
+(deftest http-transport-runs-on-the-stack-server
+  ;; #85: --transport http serves on http-server-backend-async, not hunchentoot
+  (let ((closure (load-closure "lisp-mcp/http")))
+    (ok (member "http-server-backend-async" closure :test #'string=) "the async backend is loaded")
+    (ok (notany (lambda (name) (search "hunchentoot" name)) closure) "no hunchentoot")))
+
 (deftest session-ids-need-no-secrets-backend
   (let ((secrets-protocol:*secrets-backend* nil))
     (let ((a (lisp-mcp::new-session-id)) (b (lisp-mcp::new-session-id)))

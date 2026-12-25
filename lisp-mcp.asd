@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.26.0"
+  :version "0.27.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -9,8 +9,8 @@
                (:version "repl-protocol" "0.14.5")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
-               (:version "repl-backend-swank" "0.3.1")
-               (:version "repl-backend-slynk" "0.3.1")
+               (:version "repl-backend-swank" "0.3.2")
+               (:version "repl-backend-slynk" "0.3.2")
                (:version "process-protocol" "0.8.0")
                (:version "process-backend-uiop" "0.3.7")
                (:version "mcp-protocol" "0.9.0")
@@ -66,15 +66,15 @@
 
 (defsystem "lisp-mcp/http"
   :description "Streamable HTTP transport for lisp-mcp: one long-lived server for every client session (#118)"
-  ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
-  ;; which it loads at run time: depend on it, so it is installed with the transport
+  ;; #85: SERVE-HTTP runs mcp-backend-streamable-http's app on the stack's own
+  ;; HTTP/1.1 server backend (io-socket, event-backend-libuv), not hunchentoot
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
-               (:version "http-server-backend-hunchentoot" "0.6.3")
+               (:version "http-server-backend-async" "0.1.0")
                (:version "http-server-protocol" "0.9.0")
                ;; #118: the token compare (constant-time-equal needs no backend)
                (:version "secrets-protocol" "0.2.0")
                ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
-               ;; RAND_bytes through cl-stack-ssl (Hunchentoot loads it anyway).
+               ;; RAND_bytes through cl-stack-ssl (the server backend loads it anyway).
                ;; No ironclad: too slow to load for a tool binary (tested).
                (:version "crypto-protocol" "0.11.0") "cl-stack-ssl")
   :pathname "src"
@@ -98,7 +98,7 @@
                (:file "check")))
 
 (defsystem "lisp-mcp/tests"
-  :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" "usocket" "bordeaux-threads"
+  :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" (:version "rove-fixtures" "0.1.2") "usocket" "bordeaux-threads"
                "babel"
                ;; #118: the client side of the HTTP tests (the stack's own HTTP client)
                "http-protocol"
@@ -167,7 +167,7 @@
 
 (defsystem "lisp-mcp/agent/tests"
   :depends-on ("lisp-mcp/agent" "lisp-mcp" "ai-agent-protocol" "llm-protocol" "json-protocol"
-               "mcp-protocol" "repl-protocol" "process-protocol" "alexandria" "bordeaux-threads" "event-protocol" "event-backend-libuv" "rove")
+               "mcp-protocol" "repl-protocol" "process-protocol" "alexandria" "bordeaux-threads" "event-protocol" "event-backend-libuv" "rove" (:version "rove-fixtures" "0.1.2"))
   :pathname "tests/agent"
   :serial t
   :components ((:file "package")

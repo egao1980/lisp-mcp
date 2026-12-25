@@ -60,15 +60,22 @@ exiting holds a file in it, so retry for SECONDS."
                (when (> (get-internal-real-time) deadline) (error e))
                (sleep 0.2)))))
 
+(rove-fixtures:deffixture tool-root ()
+  "A fresh project directory, removed afterwards (#141)."
+  (let ((root (fresh-directory)))
+    (rove-fixtures:yield root)
+    (remove-directory root)))
+
 (defun call-with-tools (keys files fn)
-  (let ((root (fresh-directory)) (tools nil))
-    (unwind-protect
-         (progn
-           (loop for (name text) in files do (write-project-file root name text))
-           (setf tools (apply #'make-lisp-tools :root root keys))
-           (funcall fn tools root))
-      (when tools (ignore-errors (close-lisp-tools tools)))
-      (remove-directory root))))
+  ;; the tools take per-call KEYS, so closing them stays here; the directory is a fixture
+  (rove-fixtures:with-fixture (root tool-root)
+    (let ((tools nil))
+      (unwind-protect
+           (progn
+             (loop for (name text) in files do (write-project-file root name text))
+             (setf tools (apply #'make-lisp-tools :root root keys))
+             (funcall fn tools root))
+        (when tools (ignore-errors (close-lisp-tools tools)))))))
 
 (defmacro with-tools ((tools root &rest keys) files &body body)
   "TOOLS: a LISP-TOOLS over a fresh ROOT holding FILES ((name text) …), made

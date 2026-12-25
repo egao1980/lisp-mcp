@@ -179,6 +179,24 @@
       (call "repl-disconnect" "connection" "second" "kill" nil)
       (call "repl-disconnect" "connection" "swank-1"))))
 
+(deftest kill-on-an-attached-image-says-it-keeps-running
+  ;; #168: repl-disconnect kill=true on an image reached with repl-connect stops
+  ;; nothing; the result says so and gives the pid to stop it by.
+  (with-project (root)
+    (call "repl-spawn" "name" "owner")
+    (unwind-protect
+         (let ((port (parse-integer (call "repl-eval" "connection" "owner" "code" "(slynk:create-server :port 0 :dont-close t)")
+                                    :start 3 :junk-allowed t))
+               (pid (string-trim '(#\Space #\Newline)
+                                 (subseq (call "repl-eval" "connection" "owner" "code" "(slynk-backend:getpid)") 3))))
+           (call "repl-connect" "port" port "name" "peer")
+           (let ((text (call "repl-disconnect" "connection" "peer" "kill" t)))
+             (ok (search "Disconnected peer" text) text)
+             (ok (search "nothing was killed" text) text)
+             (ok (search (format nil "pid ~A" (subseq pid 0 (position #\Newline pid))) text) text))
+           (ok (search "=> 3" (call "repl-eval" "connection" "owner" "code" "(+ 1 2)")) "the image still runs"))
+      (call "repl-disconnect" "connection" "owner"))))
+
 (defun wait-for (predicate &key (seconds 10))
   (loop repeat (* seconds 20)
         when (funcall predicate) return t

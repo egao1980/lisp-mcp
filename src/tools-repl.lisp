@@ -290,14 +290,25 @@ attached image keeps running. → CONN"
         (process-protocol:process-error () nil))))
   conn)
 
+(defun connection-pid (conn)
+  "The pid connection-info gives for CONN, or NIL when the image cannot say."
+  (handler-case (repl:connection-info-pid (repl:repl-connection-info conn))
+    (repl:repl-error () nil)))
+
 (define-tool "repl-disconnect"
     (args :description "Close a connection; kill=true also stops a spawned image." :kind :write :group :repl)
     (input-schema +connection+ '("kill" "boolean" "Default true"))
   (let* ((name (or (arg-string args "connection") (state-default-connection *state*)))
-         (c (find-connection name)))
-    (disconnect-connection c :kill (arg-bool args "kill" t))
+         (c (find-connection name))
+         (kill (arg-bool args "kill" t))
+         ;; #168: an attached image (repl-connect) has no process here, so a kill
+         ;; stops nothing; say so, with the pid to stop it by
+         (attached (and kill (null (repl:connection-process c))))
+         (pid (and attached (connection-pid c))))
+    (disconnect-connection c :kill kill)
     (remove-connection name)
-    (format nil "Disconnected ~A~%" name)))
+    (format nil "Disconnected ~A~%~:[~;It was attached (repl-connect), not spawned: nothing was killed, the image keeps running (pid ~A).~%~]"
+            name attached (or pid "unknown"))))
 
 ;;; Evaluation
 
