@@ -141,7 +141,9 @@
                ;; #157: the command line
                (:file "cli-test")
                ;; #93: the code index on disk; uses index-test's and cli-test's helpers
-               (:file "index-cache-test"))
+               (:file "index-cache-test")
+               ;; #172: read-only roots; uses cli-test's helpers
+               (:file "read-roots-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
