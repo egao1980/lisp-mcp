@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.32.0"
+  :version "0.33.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -156,11 +156,11 @@
                       (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.17.0"
+  :version "0.18.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "lisp-mcp" "0.31.0")
+  :depends-on ((:version "lisp-mcp" "0.33.0")
                (:version "ai-agent-protocol" "0.25.3")
                (:version "llm-protocol" "0.5.0")
                (:version "json-protocol" "0.2.0")
