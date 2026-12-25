@@ -74,12 +74,11 @@
 (defsystem "lisp-mcp/http"
   :description "Streamable HTTP transport for lisp-mcp: one long-lived server for every client session (#118)"
   ;; #85: SERVE-HTTP runs mcp-backend-streamable-http's app on the stack's own
-  ;; HTTP/1.1 server backend (io-socket, event-backend-libuv), not hunchentoot
-  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
+  ;; HTTP/1.1 server backend (io-socket, event-backend-libuv), not hunchentoot.
+  ;; #177: 0.8.1's :authenticate (bearer-authenticator) checks the token
+  :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.8.1")
                (:version "http-server-backend-async" "0.1.0")
                (:version "http-server-protocol" "0.9.0")
-               ;; #118: the token compare (constant-time-equal needs no backend)
-               (:version "secrets-protocol" "0.2.0")
                ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
                ;; RAND_bytes through cl-stack-ssl (the server backend loads it anyway).
                ;; No ironclad: too slow to load for a tool binary (tested).
