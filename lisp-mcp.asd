@@ -66,15 +66,15 @@
 
 (defsystem "lisp-mcp/http"
   :description "Streamable HTTP transport for lisp-mcp: one long-lived server for every client session (#118)"
-  ;; mcp-backend-streamable-http starts its server with the hunchentoot backend,
-  ;; which it loads at run time: depend on it, so it is installed with the transport
+  ;; #85: SERVE-HTTP runs mcp-backend-streamable-http's app on the stack's own
+  ;; HTTP/1.1 server backend (io-socket, event-backend-libuv), not hunchentoot
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.5.1")
-               (:version "http-server-backend-hunchentoot" "0.6.3")
+               (:version "http-server-backend-async" "0.1.0")
                (:version "http-server-protocol" "0.9.0")
                ;; #118: the token compare (constant-time-equal needs no backend)
                (:version "secrets-protocol" "0.2.0")
                ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
-               ;; RAND_bytes through cl-stack-ssl (Hunchentoot loads it anyway).
+               ;; RAND_bytes through cl-stack-ssl (the server backend loads it anyway).
                ;; No ironclad: too slow to load for a tool binary (tested).
                (:version "crypto-protocol" "0.11.0") "cl-stack-ssl")
   :pathname "src"
