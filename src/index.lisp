@@ -87,13 +87,31 @@ Windows) the portable calls answer; a directory's date may then be NIL."
                        :documentation "Changes when a PACKAGE-TEXT does, or a file with one comes or goes.")
    (models :initform '() :accessor index-models
            :documentation "((scope generation . package-model) …), newest first.")
-   (lock :initform (bt2:make-lock :name "lisp-mcp code index") :reader index-lock))
+   (disk :initform '() :accessor index-disk
+         :documentation "#93: ((root-namestring . file) …), longest root first: where each root's
+summaries are kept (index-file.lisp). NIL: off.")
+   (dirty :initform '() :accessor index-dirty
+          :documentation "#93: root namestrings whose summaries changed since their file was written.")
+   (lock :initform (bt2:make-lock :name "lisp-mcp code index") :reader index-lock)
+   (save-lock :initform (bt2:make-lock :name "lisp-mcp code index file") :reader index-save-lock
+              :documentation "#93: one save of the index files at a time."))
   (:documentation "#91: per-file summaries and directory listings, for every project under the root."))
 
 (defun state-index (&optional (state *state*))
   (let ((cache (state-cache state)))
     (bt2:with-lock-held ((cache-lock cache))
-      (or (cache-index cache) (setf (cache-index cache) (make-instance 'code-index))))))
+      (or (cache-index cache)
+          (setf (cache-index cache)
+                (let ((index (make-instance 'code-index)))
+                  ;; #93: summaries kept on disk, loaded before anyone asks the index
+                  (when (state-index-cache state) (attach-index-files index state))
+                  index))))))
+
+(defun note-index-change (index key)
+  "#93: KEY's summary changed: its root's file is written at the next save.
+INDEX-LOCK is held; nothing when the index is not kept on disk."
+  (alexandria:when-let ((root (car (find-if (lambda (r) (eql 0 (search (car r) key))) (index-disk index)))))
+    (pushnew root (index-dirty index) :test #'string=)))
 
 ;;; Listings
 
@@ -275,7 +293,8 @@ in it is the same line and column in PARSED."
         (incf (index-package-generation index)))
       (setf (summary-tick summary) (incf (index-clock index))
             (gethash key (index-files index)) summary)
-      (incf (index-bytes index) (summary-bytes summary)))))
+      (incf (index-bytes index) (summary-bytes summary))
+      (note-index-change index key))))
 
 (defun drop-summary-locked (index key)
   "Remove KEY's summary; INDEX-LOCK is held."
@@ -284,14 +303,17 @@ in it is the same line and column in PARSED."
       (decf (index-bytes index) (summary-bytes old))
       (when (summary-indent-key old) (incf (index-indent-generation index)))
       (when (summary-package-text old) (incf (index-package-generation index)))
-      (remhash key (index-files index)))))
+      (remhash key (index-files index))
+      (note-index-change index key))))
 
 (defun forget-summary (pathname &key (state *state*))
   "Make PATHNAME's summary stale (this server wrote the file)."
   (let ((index (state-index state)))
     (bt2:with-lock-held ((index-lock index))
       (let ((s (gethash (namestring pathname) (index-files index))))
-        (when s (setf (summary-date s) nil))))))
+        (when s
+          (setf (summary-date s) nil)
+          (note-index-change index (namestring pathname)))))))
 
 (defun ensure-summary (index pathname &key (state *state*) (keep t))
   "PATHNAME's summary, made again (the file read) only when the file changed.

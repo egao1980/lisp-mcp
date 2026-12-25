@@ -124,12 +124,13 @@ DEFINE-RESOURCE-TEMPLATE, by group)."
 (defun call-tool-text (name args)
   (funcall (tool-def-handler (find-tool name)) args))
 
-(defun served-handler (tool &key (wrap #'identity))
+(defun served-handler (tool &key (wrap #'identity) (inner #'identity))
   "TOOL's handler as a server calls it: a job when it has a job timeout,
 its result bounded unless it is unbounded (#154: both from TOOL's slots).
-WRAP takes the (job) handler and returns the one to bound."
+WRAP takes the (job) handler and returns the one to bound. #93: INNER takes
+TOOL's own handler and returns the one to run (inside the job)."
   (let* ((name (tool-def-name tool))
-         (handler (tool-def-handler tool)))
+         (handler (funcall inner (tool-def-handler tool))))
     (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler)))))
 
 (defparameter *image-arguments* '("live" "compile" "connection")
@@ -198,18 +199,25 @@ watched refuses the listen, as it refuses a subscription."
     (multiple-value-prog1 (call-next-method)
       (mapc #'funcall starts))))
 
-(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list)
+(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list
+                               index-cache)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
 selects (see PARSE-TOOL-GROUPS; default all). ROOT is a directory, or a list
 of directories (#127): the first is the default root, and a Lisp-Mcp-Root
 header (SERVE-HTTP) must name a directory inside one of them. TOOL-LIST (0.14.0)
 says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
-:LIVE). Binds *STATE* and *SERVER*."
-  (setf *state* (make-state :root root :tool-groups tools :tool-list tool-list))
+:LIVE). INDEX-CACHE (#93; a directory, default NIL: off) keeps each root's code
+index in a file there, written before a tool that changed it returns and read
+when the index is first made. Binds *STATE* and *SERVER*."
+  (setf *state* (make-state :root root :tool-groups tools :tool-list tool-list :index-cache index-cache))
   (process-backend-uiop:use-uiop-process-backend)
-  (let ((server (make-instance 'lisp-mcp-server :name name :version version :state *state*)))
+  (let* ((state *state*)
+         (server (make-instance 'lisp-mcp-server :name name :version version :state state))
+         (inner (if (state-index-cache state)
+                    (lambda (handler) (index-saving-handler state handler))
+                    #'identity)))
     (setf (mcp:mcp-server-instructions server) (server-instructions)
-          (state-server *state*) server
+          (state-server state) server
           *server* server)
     (dolist (tool (tool-catalog))
       (let ((tool-name (tool-def-name tool)))
@@ -219,6 +227,7 @@ says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
                                                           :input-schema (tool-schema tool-name (tool-def-schema tool))
                                                           :annotations (tool-def-annotations tool)
                                                           :handler (served-handler tool
+                                                                                   :inner inner
                                                                                    :wrap (lambda (handler)
                                                                                            ;; 0.25.0 (#148): outside the job handler, in the request's thread
                                                                                            (ui-probing-handler tool-name handler))))))))
