@@ -190,6 +190,28 @@ goes after the closing parens."
     (ok (probe-file (merge-pathnames "src/new.lisp" root)))
     (ok (nth-value 1 (edit "op" "new-file" "path" "src/new.lisp" "code" "(x)")) "no overwrite")))
 
+(deftest rename-symbol-across-files
+  ;; #168: an exported symbol used in src/ and tests/, unqualified, with its
+  ;; package prefix and through a package-local nickname: every file renamed
+  (with-project (root)
+    (write-project-file root "wire.asd" "(defsystem \"wire\" :pathname \"src\" :components ((:file \"package\") (:file \"a\")))")
+    (write-project-file root "src/package.lisp" "(defpackage #:wire (:use #:cl) (:nicknames #:stack-wire) (:export #:make-thing))")
+    (write-project-file root "src/a.lisp" (format nil "(in-package #:wire)~%~%(defun make-thing (x) (list x))~%~%(defun other () (make-thing 1))~%"))
+    (write-project-file root "tests/package.lisp" "(defpackage #:wire/tests (:use #:cl #:wire) (:local-nicknames (#:w #:wire)))")
+    (write-project-file root "tests/t.lisp" (format nil "(in-package #:wire/tests)~%~%(defun t1 () (make-thing 2))~%~%(defun t2 () (wire:make-thing 3))~%~%(defun t3 () (w:make-thing 4))~%~%(defun t4 () (stack-wire:make-thing 5))~%"))
+    (multiple-value-bind (text error) (edit "op" "rename-symbol" "symbol" "wire:make-thing" "new_name" "build-thing")
+      (ng error text)
+      (ok (search "3 files" text) text))
+    (ok (search "(:export #:build-thing)" (project-text root "src/package.lisp")))
+    (ok (search "(defun build-thing (x)" (project-text root "src/a.lisp")))
+    (ok (search "(defun other () (build-thing 1))" (project-text root "src/a.lisp")))
+    (let ((tests (project-text root "tests/t.lisp")))
+      (ok (search "(build-thing 2)" tests))
+      (ok (search "(wire:build-thing 3)" tests))
+      (ok (search "(w:build-thing 4)" tests))
+      (ok (search "(stack-wire:build-thing 5)" tests))
+      (ng (search "make-thing" tests) tests))))
+
 (deftest static-references
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
