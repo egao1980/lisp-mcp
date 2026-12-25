@@ -133,7 +133,10 @@ connected (see visibility.lisp).
 JOB-TIMEOUT: seconds (the timeout argument's default) before a call continues
 as a job. UNBOUNDED: results are never cut and stored. VERBOSE: the tool has a
 verbose form (the verbose argument).
-BODY runs with ARGS-VAR bound to the JSON arguments object and returns text.
+BODY runs with ARGS-VAR bound to the JSON arguments object and returns text,
+or (0.32.0, #151) (values text blocks): BLOCKS, a list of MCP content blocks
+(mcp:json-object), follow the text block. Output limits cut the text only; a
+call that continues as a job keeps its text only.
 A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HANDLER)."
   (unless (member group *tool-groups*)
     (error "Tool ~A: :group ~S is none of ~S" name group *tool-groups*))

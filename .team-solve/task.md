@@ -1,20 +1,17 @@
 ---
-system: lisp-mcp/agent
-test-system: lisp-mcp/agent/tests
+system: lisp-mcp
+test-system: lisp-mcp/tests
 brief: README.md
 ---
 
-Slice (lisp-mcp#153): lisp-mcp/agent uses only lisp-mcp's exports.
+Slice (lisp-mcp#151): `ui-capture` returns an image-protocol capture as MCP image content.
 
-- Export from `lisp-mcp` the names in the README paragraph "In-process interface (#153)" (the same list as `*catalog-interface*` in tests/agent/interface-test.lisp). Each one has a docstring: a function's, a variable's, or `(setf (documentation …))` for struct accessors.
-- New `lisp-mcp:close-state` (see README). `close-lisp-tools` keeps its own `%closed` and event-queue bookkeeping, then calls `close-state`.
-- `src/agent/*.lisp` names no unexported lisp-mcp symbol: `lm::x` becomes `lm:x`.
-- Existing tests in `lisp-mcp/tests` and `lisp-mcp/agent/tests` stay green. Both must pass.
-- Versions: `lisp-mcp` 0.29.0 (now 0.28.0), `lisp-mcp/agent` 0.17.0 (now 0.16.0) and its `lisp-mcp` floor 0.29.0.
+- `define-tool` bodies may return a second value: a list of extra MCP content blocks (JSON objects, as `mcp:json-object` makes them), sent after the text block (e.g. through `mcp:tool-result`). Text-only tools are unchanged. Output limits cut the text only. A call that turns into a job keeps its text only.
+- `ui-capture`, in the image: when `stack-image:image-p` holds for the capture (image-protocol loaded there, looked up by name; lisp-mcp gets no ASDF dependency on image-protocol), encode it with `stack-image:encode-image capture :png`. Result: text `Captured <path>: <W>x<H> PNG, <N> bytes`, plus an image block (`type` "image", `mimeType` "image/png", `data` base64 of the PNG). How the bytes travel from the image is the solver's choice. Base64 comes from a cl-stack library, with no private codec.
+- An `image-error` from `encode-image` (no PNG encoder): one text block that says so and includes "PNG", with no image block and no tool error.
+- Any other capture: printed as today (`ui-capture-needs-the-capability` stays green).
+- Existing tests stay green.
 
-Locked: the README paragraph; tests/agent/interface-test.lisp (`lisp-mcp-exports-the-catalog-interface`, `agent-reads-no-lisp-mcp-internal`, `close-state-is-idempotent-and-drops-the-hooks`) and its component in lisp-mcp.asd.
+Locked: the README `ui-capture` bullet "Image content (#151)"; tests/ui-capture-test.lisp (`ui-capture-returns-image-content`, `ui-capture-without-a-png-encoder`, `define-tool-returns-content-blocks`); "image-backend-lisp" under `:cl-repo :ci :with` and the `ui-capture-test` component in lisp-mcp.asd. Version 0.29.0 in lisp-mcp.asd (the `lisp-mcp` system, now 0.28.0).
 
-Known:
-- Every name in the list is already defined in lisp-mcp today. Only `close-state` is new.
-- Short names (`arg`, `job-id`, `*verbose*`) become external. Check that every package that `:use`s lisp-mcp (tests included) does not clash. Before exporting, search egao1980 dependents for `lisp-mcp::` uses (cl-stack-code loads lisp-mcp/agent).
-- Other contracts on this repo (#93, #151) also target 0.29.0. Whichever lands later takes the next version.
+Known: image-backend-lisp 0.1.0 encodes a 4x4 RGBA image to a 75-byte PNG; with no backend registered `encode-image` signals `image-unsupported-format` (an `image-error`).

@@ -462,14 +462,34 @@ cannot be asked signals UI-APPROVAL-UNAVAILABLE."
         (error 'ui-wait-timed-out :seconds seconds :criteria (ui-criteria-words args) :run run))
       (render-ui-matches (second answer)))))
 
+(defun ui-capture-result (path answer)
+  "ANSWER of :capture for PATH as ui-capture returns it (#151): (values text
+blocks) for a PNG, text alone for an image with no PNG encoder or any other capture."
+  (destructuring-bind (kind &rest more) (rest answer)
+    (case kind
+      (:png
+       (destructuring-bind (width height size data) more
+         (values (format nil "Captured ~A: ~Dx~D PNG, ~D bytes~%" (ui-path-json path) width height size)
+                 (list (mcp:json-object "type" "image" "mimeType" "image/png"
+                                        "data" (if (stringp data)
+                                                   data
+                                                   (stack-encoding:encode
+                                                    (make-array (length data) :element-type '(unsigned-byte 8)
+                                                                              :initial-contents data)
+                                                    :encoding :base64)))))))
+      (:no-png
+       (destructuring-bind (width height reason) more
+         (format nil "Captured ~A: ~Dx~D image, no PNG: ~A~%" (ui-path-json path) width height reason)))
+      (t (format nil "~A~%" kind)))))
+
 (define-tool "ui-capture"
-    (args :description "Capture the node at path (a backend with :capture): the capture, printed."
+    (args :description "Capture the node at path (a backend with :capture): an image as a PNG image block, else printed."
           :needs (repl:repl-eval) :lisp-only t :group :ui :image-needs (:ui-protocol :ui-capture))
     (input-schema +ui-run+ +ui-path+ +connection+)
   (multiple-value-bind (conn name) (ui-connection args "ui-capture")
-    (format nil "~A~%"
-            (second (ui-request conn name :capture :run (arg-string args "run")
-                                :keys (list :path (ui-path-argument args "path")))))))
+    (let ((path (ui-path-argument args "path")))
+      (ui-capture-result path (ui-request conn name :capture :run (arg-string args "run")
+                                          :keys (list :path path))))))
 
 ;;; Resource lisp-ui://{run}/tree, and its watcher.
 

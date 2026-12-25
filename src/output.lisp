@@ -139,7 +139,8 @@ naming the stored id and how to read the rest."
             (dolist (i tail) (write-line (clip-line (svref lines i)) s)))))))
 
 (defun bounded-handler (name handler)
-  "HANDLER, with string results passed through BOUND-OUTPUT."
+  "HANDLER, with string results passed through BOUND-OUTPUT. A second value
+(#151: content blocks) passes on whole."
   (if (alexandria:when-let ((tool (find-tool name))) (tool-def-unbounded tool))
       handler
       (lambda (args)
@@ -147,9 +148,9 @@ naming the stored id and how to read the rest."
                (*max-output-lines* (if *verbose* (* *verbose-factor* *max-output-lines*)
                                        *max-output-lines*))
                (*max-output-chars* (if *verbose* (* *verbose-factor* *max-output-chars*)
-                                       *max-output-chars*))
-               (result (funcall handler args)))
-          (if (stringp result) (bound-output name result) result)))))
+                                       *max-output-chars*)))
+          (multiple-value-bind (result blocks) (funcall handler args)
+            (values (if (stringp result) (bound-output name result) result) blocks))))))
 
 (defun add-verbose-argument (name schema)
   "SCHEMA with the verbose argument when tool NAME has a verbose form."

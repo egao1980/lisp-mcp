@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.31.0"
+  :version "0.32.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -26,6 +26,9 @@
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
                (:version "json-protocol" "0.2.0")
+               ;; #151: ui-capture's PNG data in base64. Already loaded through mcp-protocol;
+               ;; named here because tools-ui calls it
+               (:version "encoding-protocol" "0.21.0")
                ;; #157: the command line (typed options, env fallbacks, --help)
                (:version "cli-protocol" "0.3.0")
                (:version "cli-backend-clingon" "0.3.0"))
@@ -38,7 +41,10 @@
                                      "repl-backend-cdp" "repl-backend-powershell"
                                      ;; #148: the ui tools call it by name in the image; the
                                      ;; tests load its headless backend and gallery there
-                                     "ui-protocol"))))
+                                     "ui-protocol"
+                                     ;; #151: ui-capture encodes an image-protocol capture as PNG in the image;
+                                     ;; the tests load this pure-Lisp encoder there
+                                     "image-backend-lisp"))))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -138,6 +144,8 @@
                (:file "single-server-test")
                ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
                (:file "ui-tools-test")
+               ;; #151: ui-capture as image content; uses ui-tools-test's helpers
+               (:file "ui-capture-test")
                ;; #157: the command line
                (:file "cli-test")
                ;; #93: the code index on disk; uses index-test's and cli-test's helpers
