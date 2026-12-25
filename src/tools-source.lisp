@@ -154,8 +154,10 @@ A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HAN
 (defparameter +path+ '("path" "string" nil :required t))
 (defparameter +locator+ '("locator" "string" nil :required t))
 
-(defun read-project-file (path)
-  (let ((file (resolve-project-path path)))
+(defun read-project-file (path &key (access :write))
+  "Parsed source of PATH and its name for results. #172: ACCESS :READ (the read
+tools) also takes an absolute path in a read root (RESOLVE-PROJECT-PATH)."
+  (let ((file (resolve-project-path path :access access)))
     (values (cached-source file) (relative-name file))))
 
 (defun edit-distance (a b)
@@ -386,7 +388,7 @@ used, so nothing is interned."
 (define-tool "source-outline"
     (args :description "Definitions in a file: kind, name, lambda list, line, path. live=true marks loaded ones." :group :source)
     (input-schema +path+ +live+ +live-connection+)
-  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
+  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path") :access :read)
     (ensure-project-indentation (src:parsed-source-path parsed))
     (let ((conn (live-connection args)))
       (cond (conn
@@ -399,7 +401,7 @@ used, so nothing is interned."
 (define-tool "source-read"
     (args :description "One form's text (by locator) and the file hash. No locator: the outline." :group :source)
     (input-schema +path+ (append (butlast +locator+ 2) '(:required nil)))
-  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
+  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path") :access :read)
     (let ((locator (arg-string args "locator")))
       (if locator
           (render-node parsed name (locate-in parsed locator))
@@ -409,7 +411,7 @@ used, so nothing is interned."
     (args :description "Read-check and lint a file, never evaluating it: reader errors, imbalances with fixes, lint." :group :source)
     (input-schema +path+
                   '("rules" "string" "Lint rules, comma list (default all; none)"))
-  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
+  (multiple-value-bind (parsed name) (read-project-file (require-arg args "path") :access :read)
     (let* ((rules-arg (arg-string args "rules"))
            (rules (cond ((null rules-arg) src:*lint-rules*)
                         ((string-equal rules-arg "none") '())

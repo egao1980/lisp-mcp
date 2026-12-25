@@ -199,17 +199,20 @@ watched refuses the listen, as it refuses a subscription."
     (multiple-value-prog1 (call-next-method)
       (mapc #'funcall starts))))
 
-(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) (name "lisp-mcp") (version *version*) tools tool-list
+(defun make-lisp-mcp-server (&key (root (uiop:getcwd)) read-roots (name "lisp-mcp") (version *version*) tools tool-list
                                index-cache)
   "MCP server rooted at ROOT with the tools and resources of the groups TOOLS
 selects (see PARSE-TOOL-GROUPS; default all). ROOT is a directory, or a list
 of directories (#127): the first is the default root, and a Lisp-Mcp-Root
-header (SERVE-HTTP) must name a directory inside one of them. TOOL-LIST (0.14.0)
-says which of them tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*,
-:LIVE). INDEX-CACHE (#93; a directory, default NIL: off) keeps each root's code
+header (SERVE-HTTP) must name a directory inside one of them. READ-ROOTS
+(#172), a list of directories (default none): source-outline, source-read and
+source-check take an absolute path inside one; edit refuses it; source-find-*
+and source-packages do not scan them. TOOL-LIST (0.14.0) says which of them
+tools/list shows (see *TOOL-LIST-MODES*; default *TOOL-LIST*, :LIVE).
+INDEX-CACHE (#93; a directory, default NIL: off) keeps each root's code
 index in a file there, written before a tool that changed it returns and read
 when the index is first made. Binds *STATE* and *SERVER*."
-  (setf *state* (make-state :root root :tool-groups tools :tool-list tool-list :index-cache index-cache))
+  (setf *state* (make-state :root root :read-roots read-roots :tool-groups tools :tool-list tool-list :index-cache index-cache))
   (process-backend-uiop:use-uiop-process-backend)
   (let* ((state *state*)
          (server (make-instance 'lisp-mcp-server :name name :version version :state state))

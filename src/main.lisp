@@ -13,6 +13,7 @@ environment fallbacks and --help."
    (list (cli-option "transport" :choice "stdio, or http: POST http://HOST:PORT/mcp (#118)"
                                  :choices '("stdio" "http") :default "stdio")
          (cli-option "root" :list "A directory the tools may use; repeat for more, the first is the default (#127). None: $MCP_PROJECT_ROOT, else the current directory")
+         (cli-option "read-root" :list "A directory source-outline, source-read and source-check may read by absolute path; edit refuses it, source-find-* do not scan it; repeat for more (#172)")
          (cli-option "tools" :string "Tool groups, comma list: source, edit, output, repl, debug, inspect, jobs, ui, or the presets code, image, all (the default)"
                              :env "LISP_MCP_TOOLS")
          (cli-option "tool-list" :choice "Which tools tools/list shows (default all)"
@@ -104,9 +105,9 @@ the old names). Each endpoint has its own sessions and images."
   (cons (cons "/mcp" server)
         (unless tools
           (let ((tool-list (or (getf opts :tool-list) *server-tool-list*)))
-            (prog1 (list (cons "/code" (make-lisp-mcp-server :root root :tools "code" :tool-list tool-list
+            (prog1 (list (cons "/code" (make-lisp-mcp-server :root root :read-roots (getf opts :read-root) :tools "code" :tool-list tool-list
                                                              :index-cache (getf opts :index-cache)))
-                         (cons "/image" (make-lisp-mcp-server :root root :tools "image" :tool-list tool-list)))
+                         (cons "/image" (make-lisp-mcp-server :root root :read-roots (getf opts :read-root) :tools "image" :tool-list tool-list)))
               ;; MAKE-LISP-MCP-SERVER set the globals to the last one made
               (setf *state* (server-state server) *server* server))))))
 
@@ -131,7 +132,7 @@ the old names). Each endpoint has its own sessions and images."
     (let* ((root (cli-roots opts))
            (tools (let ((spec (getf opts :tools)))
                     (and spec (plusp (length (string-trim " " spec))) spec)))
-           (server (make-lisp-mcp-server :root root :tools tools
+           (server (make-lisp-mcp-server :root root :read-roots (getf opts :read-root) :tools tools
                                          :tool-list (or (getf opts :tool-list) *server-tool-list*)
                                          :index-cache (getf opts :index-cache))))
       (configure-output-limits :lines (getf opts :max-output-lines) :chars (getf opts :max-output-chars)
