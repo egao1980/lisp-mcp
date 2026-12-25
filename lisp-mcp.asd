@@ -138,7 +138,9 @@
                ;; #148: the ui tools, against a spawned image with ui-protocol's headless backend
                (:file "ui-tools-test")
                ;; #157: the command line
-               (:file "cli-test"))
+               (:file "cli-test")
+               ;; #93: the code index on disk; uses index-test's and cli-test's helpers
+               (:file "index-cache-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
