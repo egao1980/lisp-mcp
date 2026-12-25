@@ -43,6 +43,23 @@ read root) and LIB, a directory outside it holding lib.lisp."
          (ok (search "read-only" text) text))
        (ok (equal before (uiop:read-file-string (lib-path lib))) "the file is unchanged")))))
 
+(deftest read-root-refusal-is-exported
+  ;; #180: an in-process caller names the read-only refusal by its exported class
+  (call-with-read-root
+   (lambda (root lib)
+     (let* ((lisp-mcp:*state* (lisp-mcp:make-state :root root :read-roots (list (truename lib))))
+            (c (handler-case (progn (lisp-mcp:resolve-project-path (lib-path lib)) nil)
+                 (lisp-mcp:path-in-read-only-root (c) c))))
+       (unwind-protect
+            (progn
+              (ok (typep c 'lisp-mcp:path-in-read-only-root) "a :write path in a read root")
+              (ok (typep c 'lisp-mcp:path-outside-root) "still a path-outside-root")
+              (ok (and c (equal (namestring (truename lib)) (lisp-mcp:offending-read-root c)))
+                  "offending-read-root names the read root")
+              (ok (eq :external (nth-value 1 (find-symbol "OFFENDING-READ-ROOT" "LISP-MCP"))))
+              (ok (lisp-mcp:resolve-project-path (lib-path lib) :access :read) ":read takes it"))
+         (lisp-mcp:close-state lisp-mcp:*state*))))))
+
 (deftest read-roots-are-not-scanned
   (call-with-read-root
    (lambda (root lib)

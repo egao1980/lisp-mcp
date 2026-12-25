@@ -48,6 +48,27 @@ JSON objects."
                  (eql 0 (search "iVBORw0KGgo" (gethash "data" image))))
             "data is the PNG, base64")))))
 
+(deftest ui-capture-without-encoding-protocol
+  ;; #187: an image with a PNG encoder but no STACK-ENCODING:ENCODE sends the PNG
+  ;; as integers; the server encodes the base64 itself
+  (with-ui-image ()
+    (load-png-encoder)
+    (ok (search ":HIDDEN" (image-eval "(progn (rename-package \"STACK-ENCODING\" \"STACK-ENCODING-HIDDEN-187\") :hidden)"))
+        "the image under test reports no STACK-ENCODING")
+    (image-eval *image-camera*)
+    (host "photo" :counter ":backend (make-instance (quote cl-user::photo-cam))")
+    (call "ui-list")
+    (multiple-value-bind (blocks error-p) (call-content "ui-capture" "run" "photo" "path" (keys "main"))
+      (ok (not error-p) (format nil "~S" (mapcar #'alexandria:hash-table-alist blocks)))
+      (ok (= 2 (length blocks)) "a text block, then an image block")
+      (let ((image (second blocks)))
+        (ok (and image (equal "image" (gethash "type" image))))
+        (ok (and image (equal "image/png" (gethash "mimeType" image))))
+        (ok (and image (stringp (gethash "data" image))
+                 (eql 0 (search "iVBORw0KGgo" (gethash "data" image))))
+            "data is the PNG, base64, encoded by the server")))
+    (image-eval "(progn (rename-package \"STACK-ENCODING-HIDDEN-187\" \"STACK-ENCODING\") :back)")))
+
 (deftest ui-capture-without-a-png-encoder
   ;; #151: an image capture in an image with no PNG encoder: the text line says
   ;; so, no image block, no tool error

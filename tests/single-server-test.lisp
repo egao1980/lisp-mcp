@@ -231,7 +231,8 @@ one), stopped after."
             (ignore-errors (funcall a "repl-disconnect" "connection" "slow"))))))))
 
 (defun raw-http (port method path &key headers (body ""))
-  "One request with a plain socket; HEADERS an alist. → the status code."
+  "One request with a plain socket; HEADERS an alist. → the status code, and
+the response header lines (strings, without CR)."
   (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type 'character :timeout 30))
         (crlf (coerce '(#\Return #\Newline) 'string)))
     (unwind-protect
@@ -246,7 +247,10 @@ one), stopped after."
            (format stream "~A~A" crlf body)
            (finish-output stream)
            (let ((status-line (read-line stream nil "")))
-             (parse-integer status-line :start (1+ (position #\Space status-line)) :junk-allowed t)))
+             (values (parse-integer status-line :start (1+ (position #\Space status-line)) :junk-allowed t)
+                     (loop for line = (string-right-trim '(#\Return) (read-line stream nil ""))
+                           until (string= line "")
+                           collect line))))
       (usocket:socket-close socket))))
 
 (deftest nothing-unasked-reaches-an-http-client
@@ -337,6 +341,27 @@ one), stopped after."
             "a foreign Origin")
         (ok (eql 200 (raw-http port "GET" "/health" :headers `(("Host" . ,host))))
             "health answers without the token")))))
+
+(deftest the-token-check-is-the-transport-authenticator
+  ;; #177: mcp-backend-streamable-http's :authenticate checks the token
+  (with-project (root)
+    (with-http-server (port root)
+      (let ((init (legacy-initialize 1))
+            (host (format nil "127.0.0.1:~D" port))
+            (bearer (format nil "Bearer ~A" *test-token*)))
+        (multiple-value-bind (status lines)
+            (raw-http port "POST" "/mcp" :body init :headers `(("Host" . ,host)))
+          (ok (eql 401 status) "no token")
+          (ok (member "www-authenticate: bearer" lines :test #'string-equal)
+              (format nil "401 says WWW-Authenticate: Bearer: ~S" lines)))
+        (ok (eql 401 (raw-http port "POST" "/nowhere" :body init :headers `(("Host" . ,host))))
+            "an unknown path without the token is 401: routes only for callers with the token")
+        (ok (eql 404 (raw-http port "POST" "/nowhere" :body init
+                                                      :headers `(("Host" . ,host) ("Authorization" . ,bearer))))
+            "an unknown path with the token is 404")
+        (ok (eql 401 (raw-http port "POST" "/mcp" :body init
+                                                  :headers `(("Host" . ,host) ("Authorization" . ,*test-token*))))
+            "the token without Bearer")))))
 
 (deftest edits-stay-in-the-session-root
   (with-project (root)

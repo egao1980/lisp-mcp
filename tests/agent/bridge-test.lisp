@@ -20,9 +20,9 @@
 
 (defun rendered (state)
   "lisp-mcp's terse debugger text of STATE with +IMAGE-EVENT-FRAMES+ frames."
-  (let ((lisp-mcp::*verbose* nil)
-        (lisp-mcp::*terse-frames* +image-event-frames+))
-    (lisp-mcp::render-debugger state)))
+  (let ((lisp-mcp:*verbose* nil)
+        (lisp-mcp:*terse-frames* +image-event-frames+))
+    (lisp-mcp:render-debugger state)))
 
 (deftest bridge-defaults
   (ok (= 8 +image-event-frames+))
