@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.27.0"
+  :version "0.28.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -144,7 +144,7 @@
                       (error "tests failed for ~A" (component-name c)))))
 
 (defsystem "lisp-mcp/agent"
-  :version "0.15.5"
+  :version "0.16.0"
   :description "lisp-mcp's tools as an ai-agent-protocol tool source (no MCP hop), with form-scanner permission resources and an observe mode"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -152,7 +152,9 @@
                (:version "ai-agent-protocol" "0.25.3")
                (:version "llm-protocol" "0.5.0")
                (:version "json-protocol" "0.2.0")
-               (:version "json-backend-jzon" "0.2.0"))
+               (:version "json-backend-jzon" "0.2.0")
+               ;; #160: allow / ask / refuse of a tool call is one policy
+               (:version "policy-protocol" "0.6.1"))
   ;; The live tests spawn images that load swank / slynk (see lisp-mcp).
   :properties (:cl-repo (:ci (:with ("swank" "slynk"
                                      ;; optional runtimes its tests spawn when they are installed

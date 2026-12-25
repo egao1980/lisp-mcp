@@ -44,6 +44,9 @@ tool (lisp-mcp's readOnlyHint). The code tools among them are scan-gated.")
    (observe-allow :initarg :observe-allow :initform '() :reader lisp-tools-observe-allow
                   :documentation "Extra resource globs :OBSERVE mode accepts.")
    (needs-approval :initarg :needs-approval :initform t :reader lisp-tools-needs-approval)
+   (policy :initarg :policy :reader lisp-tools-policy
+           :documentation "#160: the STACK-POLICY:POLICY that decides allow / ask / refuse
+of a call (%PERMISSION-POLICY).")
    (package :initarg :package :initform "cl-user" :reader lisp-tools-package
             :documentation "Package for scanning code that names none.")
    (state :initarg :state :reader lisp-tools-state
@@ -78,11 +81,6 @@ job tools as an ai-agent-protocol tool source."))
         when (lm::group-on-p (lm::tool-def-group tool) :state state)
           collect (lm::tool-def-name tool)))
 
-(defun %observe-kind-p (name)
-  "A tool :OBSERVE mode offers: read kind (readOnlyHint) or +OBSERVE-TOOLS+."
-  (or (and (lm::tool-def-annotations (%entry name)) t)
-      (and (member name +observe-tools+ :test #'string=) t)))
-
 (declaim (ftype function %install-image-hooks)) ; events.lisp
 
 (defun make-lisp-tools (&key (root (uiop:getcwd)) groups (tools :all) (mode :full) observe-allow
@@ -110,21 +108,23 @@ LIST-AGENT-TOOLS shows (default LISP-MCP::*TOOL-LIST*, :LIVE)."
           (lm::bad-argument "Unknown tool ~S for groups ~{~(~A~)~^, ~}" name (lm::state-tool-groups state))))
       ;; repl-spawn starts images through process-protocol, as the MCP server does
       (process-backend-uiop:use-uiop-process-backend)
-      (let ((source
-              (make-instance 'lisp-tools
-                             :root (lm:state-root state)
-                             :groups (lm::state-tool-groups state)
-                             :names (remove-if-not (lambda (name)
-                                                     (and (or (eq tools :all) (member name tools :test #'equal))
-                                                          (or (eq mode :full) (%observe-kind-p name))))
-                                                   catalog)
-                             :mode mode
-                             :observe-allow observe-allow
-                             :needs-approval needs-approval
-                             :package package
-                             :image-events image-events
-                             :on-image-event on-image-event
-                             :state state)))
+      (let* ((policy (%permission-policy observe-allow))
+             (source
+               (make-instance 'lisp-tools
+                              :root (lm:state-root state)
+                              :groups (lm::state-tool-groups state)
+                              :names (remove-if-not (lambda (name)
+                                                      (and (or (eq tools :all) (member name tools :test #'equal))
+                                                           (or (eq mode :full) (%observe-offers-p policy name))))
+                                                    catalog)
+                              :mode mode
+                              :observe-allow observe-allow
+                              :needs-approval needs-approval
+                              :policy policy
+                              :package package
+                              :image-events image-events
+                              :on-image-event on-image-event
+                              :state state)))
         (when image-events (%install-image-hooks source))
         source))))
 
@@ -386,15 +386,94 @@ or matches one of the globs ALLOW (ai-agent-protocol glob syntax)."
   "This source is in observe mode: it runs only read tools and code that scans to lisp:pure or lisp:reads (plus the source's observe-allow globs). Inspect the image without changing it; ask the user to run anything else."
   "Feedback of an OBSERVE-MODE-REFUSED.")
 
-(defun %refuse (name resources)
-  "Signal OBSERVE-MODE-REFUSED for tool NAME with the offending RESOURCES."
-  (error 'observe-mode-refused
-         :action name
-         :resources resources
-         :call-resources resources
-         :feedback +observe-feedback+
-         :message (format nil "~A is refused in observe mode~@[ (~{~A~^, ~})~]; observe mode runs only read tools and lisp:pure / lisp:reads code"
-                          name resources)))
+(defun %permission-policy (allow)
+  "#160: one policy over a call's facts decides allow / ask / refuse. Last
+match wins per resource, the strictest over the resources, default permit.
+Actions are tool names; resources the call's code scan (code tools, edit with
+compile=true) or \"*\"; context facts: (needs-approval) when asking whether to
+ask, (mode observe) for the observe gate and tool list, (read-kind) for a
+read tool, (code) when a scan is judged, (bad-arguments) when a code tool's
+arguments do not parse. ALLOW: the source's observe-allow globs."
+  (stack-policy:parse-policy
+   `(defpolicy "lisp-tools" (:combining :last-match :default :permit)
+      ;; observe mode offers read tools and +OBSERVE-TOOLS+ only
+      (forbid :id "observe-write-tool" :when (and (mode observe) (not (read-kind)))
+              :feedback ,+observe-feedback+)
+      ,@(loop for name in +observe-tools+
+              collect `(permit :id ,(format nil "observe-tool-~A" name) :action ,name :when (mode observe)))
+      ;; with :needs-approval: code asks unless its scan is safe, edits that
+      ;; compile likewise, +APPROVAL-TOOLS+ always
+      ,@(loop for name in +code-tools+
+              collect `(ask :id ,(format nil "code-~A" name) :action ,name :when (and (needs-approval) (code))))
+      (ask :id "edit-compile" :action "edit" :when (and (needs-approval) (code)))
+      ,@(loop for name in +approval-tools+
+              collect `(ask :id ,(format nil "approval-~A" name) :action ,name :when (needs-approval)))
+      ;; observe mode refuses code whose scan is not safe
+      ,@(loop for name in +code-tools+
+              collect `(forbid :id ,(format nil "observe-code-~A" name) :action ,name
+                               :when (and (mode observe) (code)) :feedback ,+observe-feedback+))
+      ;; safe scan resources: lisp:pure, lisp:reads *, the observe-allow globs
+      ,@(loop for name in (append +code-tools+ '("edit"))
+              nconc (loop for pattern in (list* "lisp:pure" "lisp:reads *" allow)
+                          for i from 0
+                          collect `(permit :id ,(format nil "safe-~A-~D" name i) :action ,name
+                                           :resource ,pattern :when (code))))
+      (ask :id "arguments-unreadable" :when (and (needs-approval) (bad-arguments))))))
+
+(defun %permission-context (tools name args &key approval observe)
+  "The request facts of tool NAME's call with decoded ARGS (NIL when they do
+not parse) → (values resources facts). APPROVAL: is the call asked about;
+OBSERVE: the observe gate (only an :OBSERVE source)."
+  (let ((facts '()) (resources '()))
+    (when approval (push '(needs-approval) facts))
+    (when (and observe (eq (lisp-tools-mode tools) :observe)) (push '(mode observe) facts))
+    (when (%read-kind-p name) (push '(read-kind) facts))
+    (cond ((member name +code-tools+ :test #'string=)
+           (cond ((null args) (push '(bad-arguments) facts))
+                 ((and (string= name "inspect") (%blank-p (lm::arg-string args "code"))))
+                 (t (setf resources (%code-resources tools args)))))
+          ((and (string= name "edit") args (lm::arg-bool args "compile"))
+           (let ((items (%edit-items args)))
+             (if items
+                 (setf resources (loop for item in items append (%edit-compile-resources tools item)))
+                 (push '(bad-arguments) facts)))))
+    (when resources (push '(code) facts))
+    (values resources facts)))
+
+(defun %permission-decision (tools name args &rest keys &key approval observe)
+  "The policy's decision on tool NAME's call with ARGS (see
+%PERMISSION-CONTEXT) → (values decision resources facts)."
+  (declare (ignore approval observe))
+  (multiple-value-bind (resources facts) (apply #'%permission-context tools name args keys)
+    (values (stack-policy:evaluate-policy (lisp-tools-policy tools)
+                                          (list :action name :resources (or resources '("*")) :context facts))
+            resources facts)))
+
+(defun %read-kind-p (name)
+  "Tool NAME is read kind (lisp-mcp's readOnlyHint)."
+  (and (lm::tool-def-annotations (%entry name)) t))
+
+(defun %observe-decision (policy name)
+  "POLICY's decision on offering tool NAME in :OBSERVE mode."
+  (stack-policy:evaluate-policy policy (list :action name :resources '("*")
+                                             :context `((mode observe) ,@(and (%read-kind-p name) '((read-kind)))))))
+
+(defun %observe-offers-p (policy name)
+  "An :OBSERVE source offers tool NAME: POLICY does not forbid it."
+  (not (eq :forbid (stack-policy:decision-effect (%observe-decision policy name)))))
+
+(defun %refuse (name resources decision)
+  "Signal OBSERVE-MODE-REFUSED for tool NAME with the offending RESOURCES;
+its feedback and text come from the policy DECISION."
+  (let ((explanation (stack-policy:policy-explain decision)))
+    (error 'observe-mode-refused
+           :action name
+           :resources resources
+           :call-resources resources
+           :feedback (or (stack-policy:decision-feedback decision) +observe-feedback+)
+           :explanation explanation
+           :message (format nil "~A is refused in observe mode~@[ (~{~A~^, ~})~]~%~A"
+                            name resources explanation))))
 
 (defun %observe-refused-tool-p (tools name)
   "NAME is a tool of the source's full catalog that :OBSERVE mode leaves out."
@@ -404,15 +483,20 @@ or matches one of the globs ALLOW (ai-agent-protocol glob syntax)."
        t))
 
 (defun %observe-gate (tools name args)
-  "In :OBSERVE mode, refuse a code tool whose scan is not observe-safe, with
-only the offending resources. Runs before the handler."
-  (when (and (eq (lisp-tools-mode tools) :observe)
-             (member name +code-tools+ :test #'string=)
-             (not (and (string= name "inspect") (%blank-p (lm::arg-string args "code")))))
-    (let* ((allow (lisp-tools-observe-allow tools))
-           (offending (remove-if (lambda (r) (observe-safe-resources-p (list r) allow))
-                                 (%code-resources tools args))))
-      (when offending (%refuse name offending)))))
+  "In :OBSERVE mode, refuse a call the permission policy forbids (code whose
+scan is not observe-safe), with only the offending resources. Runs before the
+handler."
+  (when (eq (lisp-tools-mode tools) :observe)
+    (multiple-value-bind (decision resources facts) (%permission-decision tools name args :observe t)
+      (when (eq (stack-policy:decision-effect decision) :forbid)
+        (%refuse name
+                 (remove-if-not (lambda (r)
+                                  (eq :forbid (stack-policy:decision-effect
+                                               (stack-policy:evaluate-policy
+                                                (lisp-tools-policy tools)
+                                                (list :action name :resources (list r) :context facts)))))
+                                resources)
+                 decision)))))
 
 ;;; Calls
 
@@ -475,7 +559,8 @@ conditions (wire errors) pass through."
   (let ((state (lisp-tools-state tools)))
     (unless (%offered-p tools name)
       (if (%observe-refused-tool-p tools name)
-          (%refuse name (%safe-resources tools name arguments))
+          (%refuse name (%safe-resources tools name arguments)
+                   (%observe-decision (lisp-tools-policy tools) name))
           (error 'agent:agent-unknown-tool
                  :name name
                  :message (format nil "lisp-tools offers no tool ~S" name))))
@@ -601,24 +686,10 @@ need none). The others can still be called."
   (%offered-p source name))
 
 (defun %needs-approval-p (source name arguments)
+  "The permission policy asks about tool NAME's call with ARGUMENTS."
   (let ((args (handler-case (%decode-arguments arguments)
-                (agent:tool-input-error () nil)))
-        (allow (lisp-tools-observe-allow source)))
-    (flet ((unsafe-code-p ()
-             (or (null args)
-                 (not (observe-safe-resources-p (%code-resources source args) allow)))))
-      (cond ((member name +code-tools+ :test #'string=)
-             (if (and args (string= name "inspect") (%blank-p (lm::arg-string args "code")))
-                 nil
-                 (unsafe-code-p)))
-            ((and (string= name "edit") args (lm::arg-bool args "compile"))
-             (let ((items (%edit-items args)))
-               (or (null items)
-                   (notevery (lambda (item)
-                               (observe-safe-resources-p (%edit-compile-resources source item) allow))
-                             items))))
-            ((member name +approval-tools+ :test #'string=) t)
-            (t nil)))))
+                (agent:tool-input-error () nil))))
+    (eq :ask (stack-policy:decision-effect (%permission-decision source name args :approval t)))))
 
 (defmethod agent:tool-needs-approval-p ((source lisp-tools) name arguments &key context)
   "With :NEEDS-APPROVAL true: code tools (and edits with compile=true) ask
