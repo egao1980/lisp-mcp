@@ -444,7 +444,10 @@ become MCP errors. COMPLETE, a function (name value), completes a variable."
 (defun resolve-project-path (path &key (state *state*) (must-exist t))
   "Absolute pathname for PATH (relative to the root, or absolute inside it).
 Containment is checked before existence, and again on the truename so a
-symlink cannot point outside the root."
+symlink cannot point outside the root. #175: a path that is outside by its
+spelling but inside once resolved (an absolute path through a symlink, such
+as macOS /var -> /private/var) is inside: the file's true name, or for a file
+not made yet its directory's."
   (let* ((root (state-root state))
          (root-name (namestring root))
          (full (uiop:merge-pathnames* (uiop:parse-native-namestring path) root)))
@@ -454,9 +457,16 @@ symlink cannot point outside the root."
                     (string= root-name name :end2 (length root-name))
                     (not (member :up (pathname-directory p)))
                     (not (member :back (pathname-directory p)))
-                    (not (search "/../" name))))))
+                    (not (search "/../" name)))))
+           (resolved (p)
+             (or (probe-file p)
+                 (let ((directory (probe-file (uiop:pathname-directory-pathname p))))
+                   (and directory (merge-pathnames (file-namestring p) directory))))))
       (unless (inside-p full)
-        (error 'path-outside-root :path path :root root-name))
+        (let ((true (resolved full)))
+          (if (and true (inside-p true))
+              (setf full true)
+              (error 'path-outside-root :path path :root root-name))))
       (let ((true (probe-file full)))
         (cond (true
                (unless (inside-p true) (error 'path-outside-root :path path :root root-name))

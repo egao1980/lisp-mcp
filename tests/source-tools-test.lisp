@@ -212,6 +212,40 @@ goes after the closing parens."
       (ok (search "(stack-wire:build-thing 5)" tests))
       (ng (search "make-thing" tests) tests))))
 
+(deftest absolute-path-through-a-symlink-inside-the-root
+  ;; #175: an absolute path that reaches the root through a symlink (macOS
+  ;; /var -> /private/var) names a file inside it
+  (if (uiop:os-windows-p)
+      (skip "symlinks need a privilege on Windows")
+      (with-project (root)
+        (write-project-file root "src/a.lisp" (format nil "(defun via-link ()~%  :inside)~%"))
+        (rove-fixtures:with-fixture (other project-root)
+          (rove-fixtures:with-fixture (outside project-root)
+            (write-project-file outside "x.lisp" "(defun x () 1)")
+            (let ((link (merge-pathnames "link" other))
+                  (out-link (merge-pathnames "out" (truename root))))
+              (cl-stack-pathlib:create-symlink link (truename root))
+              (cl-stack-pathlib:create-symlink out-link (truename outside))
+              ;; the links go first: removing a directory must not walk into another
+              (unwind-protect
+                   (let ((path (format nil "~A/src/a.lisp" (namestring link))))
+                     (multiple-value-bind (text error-p) (call "source-read" "path" path "locator" "(defun via-link ___)")
+                       (ok (not error-p) text)
+                       (ok (search ":inside" text) text))
+                     (multiple-value-bind (text error-p) (call "source-outline" "path" path)
+                       (ok (not error-p) text))
+                     (let ((text (edit "op" "new-file" "path" (format nil "~A/src/b.lisp" (namestring link))
+                                       "code" "(defun made-via-link () 1)")))
+                       (ok (search "Wrote" text) text)
+                       (ok (probe-file (merge-pathnames "src/b.lisp" root)) "a new file through the link lands in the root"))
+                     ;; a link inside the root to somewhere outside stays outside
+                     (multiple-value-bind (text error-p)
+                         (call "source-read" "path" (format nil "~A/x.lisp" (namestring out-link)) "locator" "(defun x ___)")
+                       (ok error-p text)
+                       (ok (search "outside" text) text)))
+                (cl-stack-pathlib:unlink link :missing-ok t)
+                (cl-stack-pathlib:unlink out-link :missing-ok t))))))))
+
 (deftest static-references
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
