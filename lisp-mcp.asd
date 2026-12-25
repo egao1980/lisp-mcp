@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.31.0"
+  :version "0.32.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -26,6 +26,9 @@
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
                (:version "json-protocol" "0.2.0")
+               ;; #151: ui-capture's PNG data in base64. Already loaded through mcp-protocol;
+               ;; named here because tools-ui calls it
+               (:version "encoding-protocol" "0.21.0")
                ;; #157: the command line (typed options, env fallbacks, --help)
                (:version "cli-protocol" "0.3.0")
                (:version "cli-backend-clingon" "0.3.0"))

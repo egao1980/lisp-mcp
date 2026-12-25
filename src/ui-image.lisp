@@ -132,10 +132,33 @@
                                   ;; the run the call resolved: the caller may have named none
                                   run-name)))))
                      (:capture
+                      ;; #151: an image-protocol capture is encoded as PNG here. Its symbols are
+                      ;; looked up by name: this text is read in images without image-protocol too
                       (let ((capture (stack-ui:ui-capture path :run (resolve))))
-                        (list :ok (with-standard-io-syntax
-                                      (let ((*print-readably* nil))
-                                        (prin1-to-string capture))))))
+                        (flet ((external (name package)
+                                 (let ((package (find-package package)))
+                                   (and package
+                                        (multiple-value-bind (symbol status) (find-symbol name package)
+                                          (and (eq status :external) symbol))))))
+                          (let ((image-p (external "IMAGE-P" "STACK-IMAGE")))
+                            (if (and image-p (fboundp image-p) (funcall image-p capture))
+                                (let ((width (funcall (external "IMAGE-WIDTH" "STACK-IMAGE") capture))
+                                      (height (funcall (external "IMAGE-HEIGHT" "STACK-IMAGE") capture))
+                                      (image-error (external "IMAGE-ERROR" "STACK-IMAGE"))
+                                      (encode (external "ENCODE" "STACK-ENCODING")))
+                                  ;; no PNG encoder: an answer, not an error; any other condition goes on
+                                  (handler-bind ((error (lambda (c)
+                                                          (when (typep c image-error)
+                                                            (throw 'answer (list :ok :no-png width height (princ-to-string c)))))))
+                                    (let ((png (funcall (external "ENCODE-IMAGE" "STACK-IMAGE") capture :png)))
+                                      ;; base64 by encoding-protocol where it is loaded; else the octets as integers
+                                      (list :ok :png width height (length png)
+                                            (if (and encode (fboundp encode))
+                                                (funcall encode png :encoding :base64)
+                                                (coerce png 'list))))))
+                                (list :ok (with-standard-io-syntax
+                                              (let ((*print-readably* nil))
+                                                (prin1-to-string capture)))))))))
                      (:watch
                       ;; a long poll: the tree's digest once it differs from
                       ;; LAST, or after SECONDS. The watch is made before the

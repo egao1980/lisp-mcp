@@ -133,6 +133,15 @@ TOOL's own handler and returns the one to run (inside the job)."
          (handler (funcall inner (tool-def-handler tool))))
     (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler)))))
 
+(defun content-handler (handler)
+  "HANDLER as mcp-protocol calls it (#151): its text, or a result whose content
+is its text block followed by its second value, a list of content blocks."
+  (lambda (args)
+    (multiple-value-bind (text blocks) (funcall handler args)
+      (if (and blocks (stringp text))
+          (mcp:tool-result (cons (mcp:make-text-content text) blocks))
+          text))))
+
 (defparameter *image-arguments* '("live" "compile" "connection")
   "Arguments of source and edit tools that only matter with a live image.")
 
@@ -229,10 +238,11 @@ when the index is first made. Binds *STATE* and *SERVER*."
                              (mcp:make-mcp-tool tool-name :description (tool-def-description tool)
                                                           :input-schema (tool-schema tool-name (tool-def-schema tool))
                                                           :annotations (tool-def-annotations tool)
-                                                          :handler (served-handler tool
-                                                                                   :inner inner
-                                                                                   :wrap (lambda (handler)
-                                                                                           ;; 0.25.0 (#148): outside the job handler, in the request's thread
-                                                                                           (ui-probing-handler tool-name handler))))))))
+                                                          :handler (content-handler
+                                                                    (served-handler tool
+                                                                                    :inner inner
+                                                                                    :wrap (lambda (handler)
+                                                                                            ;; 0.25.0 (#148): outside the job handler, in the request's thread
+                                                                                            (ui-probing-handler tool-name handler)))))))))
     (register-resources server)
     server))
