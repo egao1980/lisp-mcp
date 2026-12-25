@@ -9,8 +9,8 @@
                (:version "repl-protocol" "0.14.5")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
-               (:version "repl-backend-swank" "0.3.1")
-               (:version "repl-backend-slynk" "0.3.1")
+               (:version "repl-backend-swank" "0.3.2")
+               (:version "repl-backend-slynk" "0.3.2")
                (:version "process-protocol" "0.8.0")
                (:version "process-backend-uiop" "0.3.7")
                (:version "mcp-protocol" "0.9.0")

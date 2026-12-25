@@ -82,6 +82,24 @@ SPAWN-ARGUMENTS are the tool's arguments; the last one is a list of more
     (ok (equal "0.4.0" (fifth (assoc "python" lisp-mcp::*backends* :test #'equal)))
         "python below 0.4.0 (look-ups that import their context, no concurrent calls) is refused")))
 
+(defun roswell-has-impl-p (impl)
+  "True when Roswell is on PATH and lists IMPL (\"miser/0.1.0\") as installed."
+  (and (nth-value 1 (repl-protocol:find-program "ros"))
+       (let ((text (uiop:run-program '("ros" "list" "installed") :output :string
+                                                                   :error-output nil :ignore-error-status t)))
+         (and text (search impl text)))))
+
+(deftest old-miser-names-the-miser-it-needs
+  ;; #167: stock Miser 0.1.0 lacks MISER-EXT symbols Slynk's Miser backend uses;
+  ;; repl-spawn says which Miser it needs, not a reader error.
+  (if (not (roswell-has-impl-p "miser/0.1.0"))
+      (skip "Roswell has no miser/0.1.0")
+      (with-project (root)
+        (multiple-value-bind (text error) (call "repl-spawn" "command" "ros -L miser/0.1.0 run --")
+          (ok error "a tool error")
+          (ok (search "needs Miser 0.4.0 or later" text) (head-lines text))
+          (ng (search "is not external" text) "no reader error")))))
+
 ;;; A read tool must not run code: on Python a `context` module that is not
 ;;; loaded is a plain tool error, and its top level does not run.
 (deftest python-read-tools-do-not-import-their-context
