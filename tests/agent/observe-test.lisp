@@ -62,3 +62,16 @@
     (ok (equal +demo+ (read-project-file root "demo.lisp")) "the file is untouched")
     (ok (has "half" (tool tools "source-outline" "path" "demo.lisp")) "read tools run")
     (ok (typep (failure (tool tools "nope")) 'a:agent-unknown-tool) "unknown stays unknown")))
+
+(deftest observe-refusal-explains-its-rule
+  ;; #160: the decision comes from one policy-protocol policy; the refusal
+  ;; carries that decision's explanation
+  (with-tools (tools root :mode :observe) '()
+    (let* ((c (refusal (tool tools "repl-eval" "code" "(setf *x* 1)")))
+           (text (and c (observe-mode-refused-explanation c))))
+      (ok (has "Deciding rule: observe-code-repl-eval (forbid) on resource \"lisp:mutates cl-user:*x*\"" text) text)
+      (ok (has "Condition: (and (mode observe) (code))" text) text)
+      (ok (has "observe mode" (and c (a:tool-permission-denied-feedback c)))))
+    (let* ((c (refusal (tool tools "repl-spawn")))
+           (text (and c (observe-mode-refused-explanation c))))
+      (ok (has "Deciding rule: observe-write-tool (forbid)" text) text))))

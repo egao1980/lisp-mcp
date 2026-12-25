@@ -52,6 +52,7 @@
    #:post-image-events
    ;; conditions
    #:observe-mode-refused
-   #:lisp-tools-connection-info))
+   #:lisp-tools-connection-info
+   #:observe-mode-refused-explanation))
 
 (in-package #:lisp-mcp/agent)
