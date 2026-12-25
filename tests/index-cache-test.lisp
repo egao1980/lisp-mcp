@@ -80,4 +80,4 @@ CACHE (NIL: none) → (values text files-read)."
   (ok (equal (getf (parse-with '() "LISP_MCP_INDEX_CACHE" "/env") :index-cache) "/env"))
   (ok (null (getf (parse-with '()) :index-cache)) "off by default")
   (ok (search "--index-cache" (with-output-to-string (*standard-output*)
-                                 (lisp-mcp:main :args '("--help"))))))
+                                (lisp-mcp:main :args '("--help"))))))
