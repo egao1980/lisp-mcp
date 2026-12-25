@@ -22,7 +22,10 @@ get the serving thread's values instead.")
 ;;; Server state: the project root (every path is resolved inside it) and
 ;;; the named connections to live images.
 
-(define-condition lisp-mcp-error (error) ())
+(define-condition lisp-mcp-error (error) ()
+  (:documentation "Root of lisp-mcp's errors: a bad argument, a path outside the root, an
+unknown or missing connection, a job error … A tool call reports one as its
+result text."))
 
 (define-condition path-outside-root (lisp-mcp-error)
   ((path :initarg :path :reader offending-path)
@@ -155,6 +158,13 @@ image arguments of source and edit tools come with them.")
   ;; T: has a terse and a verbose form, and gets the verbose argument
   (verbose nil))
 
+;; #153: the accessors lisp-mcp exports
+(setf (documentation 'tool-def-name 'function) "The tool's name, as tools/list gives it."
+      (documentation 'tool-def-description 'function) "The tool's description text."
+      (documentation 'tool-def-schema 'function) "The tool's input schema, a JSON object (TOOL-SCHEMA adds the common arguments)."
+      (documentation 'tool-def-group 'function) "The tool's group keyword (one of *TOOL-GROUPS*)."
+      (documentation 'tool-def-annotations 'function) "The tool's MCP annotations, a JSON object, or NIL; read tools carry readOnlyHint.")
+
 (defvar *tools* '() "TOOL-DEFINITIONs, newest first (TOOL-CATALOG gives them in order).")
 
 (defun find-tool (name)
@@ -267,6 +277,13 @@ they get log messages: a client that did not ask prints them in its console.")
   (:documentation "State of one lisp-mcp server or agent tool source: the root, the session spaces
 (image connections, channels, tool visibility), stored outputs and jobs."))
 
+;; #153: the readers and accessors lisp-mcp exports
+(setf (documentation 'state-lock 'function) "STATE's lock (not recursive): hold it to read or change its connections and jobs."
+      (documentation 'state-jobs 'function) "STATE's JOBs returned to the client as running, newest first. Use with the state lock held."
+      (documentation 'state-tool-groups 'function) "The tool groups STATE offers, in catalog order (see *TOOL-GROUPS*)."
+      (documentation 'state-connection-hook 'function) "NIL, or a function (NAME KIND DATA) called for every event of connection NAME of STATE."
+      (documentation 'state-job-hook 'function) "NIL, or a function (JOB) called when a detached JOB of STATE has ended.")
+
 ;;; #118: session spaces. Over HTTP one server serves many client sessions;
 ;;; each has its own connections, default connection, channels, dead marks and
 ;;; tool visibility, so two sessions can both spawn "img". The functions below
@@ -282,6 +299,10 @@ they get log messages: a client that did not ask prints them in its console.")
   (language nil)                        ; asked once (CONNECTION-LANGUAGE)
   (traced '())                           ; :trace entries since its last result, newest first
   (dead nil))                           ; why the image ended it, or NIL while it lives
+
+;; #153: the accessors lisp-mcp exports
+(setf (documentation 'entry-name 'function) "The name the entry's connection is registered under."
+      (documentation 'entry-connection 'function) "The entry's REPL-PROTOCOL connection.")
 
 (defstruct (session-space (:conc-name space-) (:constructor make-session-space (key label)))
   (key nil :read-only t)
@@ -355,7 +376,9 @@ space seen, and records the root it asked for."
   "#155: name → CONNECTION-ENTRY of the current space. Use with the state lock held."
   (space-entries (current-space state)))
 
-(defun state-default-connection (state) (space-default (current-space state)))
+(defun state-default-connection (state)
+  "Name of the default connection of STATE's current session space, or NIL."
+  (space-default (current-space state)))
 
 (defun (setf state-default-connection) (name state) (setf (space-default (current-space state)) name))
 
@@ -415,6 +438,7 @@ in a file there."
                                    :index-cache (index-cache-directory index-cache))))
 
 (defun group-on-p (group &key (state *state*))
+  "True when STATE offers tool group GROUP (a keyword)."
   (and (member group (state-tool-groups state)) t))
 
 (defun image-tools-p (&key (state *state*))
@@ -587,6 +611,8 @@ Its capabilities and language become visibility facts (NOTE-CONNECTION).
     (values conn name)))
 
 (defun remove-connection (name &key (state *state*))
+  "Forget connection NAME of the current session space, and its channels; another
+connection becomes the default if NAME was. It does not disconnect."
   (bt2:with-lock-held ((state-lock state))
     (let ((conn (alexandria:when-let ((entry (gethash name (state-entries state))))
                   (entry-connection entry))))

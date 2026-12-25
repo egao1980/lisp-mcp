@@ -321,7 +321,7 @@ Output from other threads of a spawned image goes to the image's own log, not to
 
 **Connection info (0.12.0).** `(lisp-tools-connection-info tools &optional connection)` gives what a connection says about itself as a plist, with no text to parse: `:name`, `:language` (`:common-lisp`, `:python`, …), `:implementation`, `:version`, `:pid`, `:context`, `:capabilities`, `:spawned`. No such connection → NIL; a closed one is `(:name n :closed t)`, a stopped image `(:name n :spawned t :stopped t)` ([#46](https://github.com/egao1980/lisp-mcp/issues/46)).
 
-**In-process interface ([#153](https://github.com/egao1980/lisp-mcp/issues/153)).** `lisp-mcp/agent` is another system, so it uses only what `lisp-mcp` exports, with no `lm::`. `lisp-mcp` exports, each with a docstring:
+**In-process interface (0.31.0, [#153](https://github.com/egao1980/lisp-mcp/issues/153)).** `lisp-mcp/agent` is another system, so it uses only what `lisp-mcp` exports, with no `lm::`. `lisp-mcp` exports, each with a docstring:
 - catalog: `tool-catalog`, `find-tool`, `tool-def-name` / `-description` / `-schema` / `-group` / `-annotations`, `tool-schema`, `served-handler`, `visible-tool-names`, `image-tools-p`, `group-on-p`, `server-instructions`, `*server*`
 - state: `make-state`, `close-state` (new), `state-lock`, `state-jobs`, `state-tool-groups`, `state-entries`, `state-default-connection`, `state-connection-hook`, `state-job-hook`
 - connections: `find-connection`, `connection-named`, `entry-name`, `entry-connection`, `registered-name`, `connection-language`, `note-connection-language`, `lisp-connection-p`, `disconnect-connection`, `remove-connection`, `process-stopped-p`

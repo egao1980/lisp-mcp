@@ -155,8 +155,10 @@ A REPL:REPL-NOT-SUPPORTED from BODY becomes a CAPABILITY-MISSING (CAPABILITY-HAN
 (defparameter +locator+ '("locator" "string" nil :required t))
 
 (defun read-project-file (path &key (access :write))
-  "Parsed source of PATH and its name for results. #172: ACCESS :READ (the read
-tools) also takes an absolute path in a read root (RESOLVE-PROJECT-PATH)."
+  "PATH (relative to the root, or absolute inside it) read and parsed, cached →
+(values parsed-source relative-name). #172: ACCESS :READ (the read tools) also
+takes an absolute path in a read root (RESOLVE-PROJECT-PATH). Signals
+PATH-OUTSIDE-ROOT, or BAD-ARGUMENT for a missing file."
   (let ((file (resolve-project-path path :access access)))
     (values (cached-source file) (relative-name file))))
 
