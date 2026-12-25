@@ -456,51 +456,72 @@ its symbols are keywords or live in COMMON-LISP, ASDF or UIOP packages."
                          (eql 0 (search "UIOP" name)))))))
     (t t)))
 
+(defun write-copied-asdf-setup (out)
+  "Write to OUT the forms that give a child this image's ASDF source registry
+and output translations (#147), for a run outside cl-repo."
+  ;; This image may find its systems through more than the source registry
+  ;; (a search function for a pinned install tree), so the child is told the
+  ;; directory of every system loaded here, and of the Swank and Slynk its
+  ;; images load. They come first: the child gets the same copies.
+  (let* ((registry asdf:*source-registry-parameter*)
+         (directories
+           (remove-duplicates
+            (loop for name in (append (asdf:already-loaded-systems) '("swank" "slynk"))
+                  for system = (asdf:find-system name nil)
+                  for directory = (and system (asdf:system-source-directory system))
+                  when directory collect directory)
+            :test #'equal :from-end t)))
+    (format out "(asdf:initialize-source-registry '~S)~%"
+            `(:source-registry
+              ,@(mapcar (lambda (directory) `(:directory ,directory)) directories)
+              ,@(if (and (consp registry) (eq (first registry) :source-registry))
+                    (rest registry)
+                    '(:inherit-configuration)))))
+  ;; Translations that name a function of this image's tooling cannot be read
+  ;; by the child: it then compiles into ASDF's default cache.
+  (alexandria:when-let ((translations asdf:*output-translations-parameter*))
+    (when (fresh-image-form-p translations)
+      (format out "(asdf:initialize-output-translations '~S)~%" translations))))
+
 (defun server-child-command (root &rest args)
   "argv that runs lisp-mcp's MAIN over stdio, rooted at ROOT, with the more
 server ARGS (strings), in a child of this Lisp; NIL when this Lisp cannot
-start itself. The child gets this image's ASDF source registry and output
-translations (the same install tree and fasls) through a setup file it loads
-from ROOT."
+start itself. The child gets this image's systems and fasls through a setup
+file it loads from ROOT: under cl-repo it loads CL_REPO_IMAGE_SETUP (the
+image's registry, pinned tree and fasl settings); otherwise it gets a copy of
+this image's ASDF source registry and output translations."
   (let ((lisp (repl-protocol:current-lisp-command))
-        (setup (merge-pathnames "lisp-mcp-child.lisp" root)))
+        (setup (merge-pathnames "lisp-mcp-child.lisp" root))
+        (image-setup (uiop:getenv "CL_REPO_IMAGE_SETUP")))
     (when lisp
       (with-open-file (out setup :direction :output :if-exists :supersede :external-format :utf-8)
         (with-standard-io-syntax
             (format out "(require \"asdf\")~%")
-          ;; This image may find its systems through more than the source
-          ;; registry (cl-repo adds a search function for the pinned install
-          ;; tree), so the child is told the directory of every system loaded
-          ;; here, and of the Swank and Slynk its images load. They come first:
-          ;; the child gets the same copies.
-          (let* ((registry asdf:*source-registry-parameter*)
-                 (directories
-                   (remove-duplicates
-                    (loop for name in (append (asdf:already-loaded-systems) '("swank" "slynk"))
-                          for system = (asdf:find-system name nil)
-                          for directory = (and system (asdf:system-source-directory system))
-                          when directory collect directory)
-                    :test #'equal :from-end t)))
-            (format out "(asdf:initialize-source-registry '~S)~%"
-                    `(:source-registry
-                      ,@(mapcar (lambda (directory) `(:directory ,directory)) directories)
-                      ,@(if (and (consp registry) (eq (first registry) :source-registry))
-                            (rest registry)
-                            '(:inherit-configuration)))))
-          ;; Translations that name a function of this image's tooling (cl-repo's
-          ;; fasl key) cannot be read by the child: it then compiles into
-          ;; ASDF's default cache.
-          (alexandria:when-let ((translations asdf:*output-translations-parameter*))
-            (when (fresh-image-form-p translations)
-              (format out "(asdf:initialize-output-translations '~S)~%" translations)))
+          (if (and image-setup (plusp (length image-setup)) (probe-file image-setup))
+              (format out "(load ~S)~%" (coerce image-setup '(simple-array character (*))))
+              (write-copied-asdf-setup out))
           ;; stdout carries JSON-RPC: load output goes to stderr (as roswell/lisp-mcp.ros)
           (format out "(let ((*standard-output* *error-output*)) (asdf:load-system \"lisp-mcp\"))~%")
-          (format out "(lisp-mcp:main :args (list \"--root\" ~S~{ ~S~}))~%" (uiop:native-namestring root) args)))
+          (format out "(lisp-mcp:main :args (list \"--root\" ~S~{ ~S~}))~%" (coerce (uiop:native-namestring root) '(simple-array character (*))) args)))
       (append lisp
               ;; SBCL: no debugger on stdin. Other Lisps take no such option
               ;; (Miser runs the file and exits without --interactive).
               (when (search "SBCL" (lisp-implementation-type)) (list "--non-interactive"))
               (list "--load" (uiop:native-namestring setup))))))
+
+(deftest server-child-loads-cl-repo-image-setup
+  ;; #171: under cl-repo the child loads CL_REPO_IMAGE_SETUP, not a copied registry.
+  (let ((image-setup (uiop:getenv "CL_REPO_IMAGE_SETUP")))
+    (if (not (and image-setup (probe-file image-setup)))
+        (skip "not run under cl-repo (CL_REPO_IMAGE_SETUP unset)")
+        (with-project (root)
+          (if (null (server-child-command root))
+              (skip "this Lisp cannot start itself (current-lisp-command)")
+              (let ((text (alexandria:read-file-into-string
+                           (merge-pathnames "lisp-mcp-child.lisp" root) :external-format :utf-8)))
+                (ok (search (format nil "(load ~S)" (coerce image-setup '(simple-array character (*)))) text) "the child loads the image setup")
+                (ng (search "initialize-source-registry" text :test #'char-equal)
+                    "no copied source registry")))))))
 
 (defun client-caller (client &optional (timeout 300))
   "A *CALLER* over CLIENT: tools/call, signalling MCP-TIMEOUT after TIMEOUT s."
