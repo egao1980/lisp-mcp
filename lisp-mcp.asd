@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.34.1"
+  :version "0.34.2"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -79,7 +79,7 @@
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.8.1")
                ;; #195: the Host / Origin guard, before the token and the root
                (:version "middleware-cors" "0.4.0")
-               (:version "http-server-backend-async" "0.1.0")
+               (:version "http-server-backend-async" "0.4.1")
                (:version "http-server-protocol" "0.9.0")
                ;; #192: on Windows an image does not keep a dead server's port bound
                (:version "io-socket" "0.16.1")
