@@ -26,6 +26,11 @@ every directory it lists.")
 whatever its date (a later write in that second keeps the date). Tests
 bind it negative to trust every date.")
 
+(defvar *search-seconds* 60
+  "#192: seconds one search of the whole root (source-find-*, source-packages)
+may read files. Past it the call answers with what it found and says that it
+is partial.")
+
 (defun stable-date-p (date checked)
   "True when something with write DATE, looked at at CHECKED (universal time),
 is older than the second it was looked at in: a later write changes its date."
@@ -367,26 +372,45 @@ down to nine tenths of it."
                        (remhash key (index-dirs index)))))
         (setf (index-models index) '())))))
 
-(defun index-scope (directory &key (state *state*) (progress-message "Indexing") (keep t))
+(defun make-search-gate ()
+  "#192: a function of no arguments that a search of the whole root calls before
+each file: NIL while it may go on, else why it must stop (*SEARCH-SECONDS* are
+over, or the heap has little room). Once it stops a search it keeps doing so."
+  (let ((end (+ (get-internal-real-time)
+                (* *search-seconds* internal-time-units-per-second)))
+        (stop nil))
+    (lambda ()
+      (or stop
+          (setf stop (cond ((>= (get-internal-real-time) end)
+                            (format nil "the ~D s time limit of one search was reached" *search-seconds*))
+                           ((not (heap-headroom-p)) "the server's heap has little room")))))))
+
+(defun index-scope (directory &key (state *state*) (progress-message "Indexing") (keep t)
+                                (gate (constantly nil)))
   "#91: the summaries of the Lisp files under DIRECTORY, a file read only when
-it changed. → (values ((pathname . summary) …) skipped), SKIPPED as
+it changed. → (values ((pathname . summary) …) skipped left), SKIPPED as
 PROJECT-SOURCES gives it. KEEP NIL (a scan of the root) leaves the files it
-reads out of the parsed-source cache."
+reads out of the parsed-source cache. #192: GATE (MAKE-SEARCH-GATE) can stop
+the scan; LEFT counts the files it did not look at. What was indexed stays, so
+the next scan goes on from there."
   (let* ((index (state-index state))
          (files (project-files :state state :directory directory))
-         (skipped '()))
+         (skipped '())
+         (left 0))
     (prune-index index directory files)
     (prune-cache directory (mapcar #'namestring files) :state state)
     (let ((entries (call-with-progress
                     files progress-message
                     (lambda (file)
-                      (let ((summary (ensure-summary index file :state state :keep keep)))
-                        (if (summary-error summary)
-                            (progn (push (cons (relative-name file :state state) (summary-error summary)) skipped)
-                              nil)
-                            (cons file summary)))))))
+                      (if (funcall gate)
+                          (progn (incf left) nil)
+                          (let ((summary (ensure-summary index file :state state :keep keep)))
+                            (if (summary-error summary)
+                                (progn (push (cons (relative-name file :state state) (summary-error summary)) skipped)
+                                  nil)
+                                (cons file summary))))))))
       (trim-index index)
-      (values (remove nil entries) (nreverse skipped)))))
+      (values (remove nil entries) (nreverse skipped) left))))
 
 ;;; Queries
 
@@ -406,9 +430,10 @@ reads out of the parsed-source cache."
       (setf (summary-package-source summary)
             (src:read-source (summary-package-text summary) :path (namestring pathname)))))
 
-(defun scope-package-model (entries scope &key (state *state*))
+(defun scope-package-model (entries scope &key (state *state*) (keep t))
   "Package model of the package forms in ENTRIES (INDEX-SCOPE of SCOPE),
-kept while no package form changed."
+kept while no package form changed. KEEP NIL (#192: ENTRIES are not all of
+SCOPE's files) does not keep it for the next call."
   (let ((index (state-index state))
         (key (namestring scope)))
     (bt2:with-lock-held ((index-lock index))
@@ -419,26 +444,34 @@ kept while no package form changed."
            (model (src:build-package-model
                    (loop for (path . s) in entries
                          when (summary-package-text s) collect (package-source path s)))))
-      (bt2:with-lock-held ((index-lock index))
-        (let ((others (remove key (index-models index) :key #'first :test #'string=)))
-          (setf (index-models index)
-                (cons (list* key generation model) (subseq others 0 (min 3 (length others)))))))
+      (when keep
+        (bt2:with-lock-held ((index-lock index))
+          (let ((others (remove key (index-models index) :key #'first :test #'string=)))
+            (setf (index-models index)
+                  (cons (list* key generation model) (subseq others 0 (min 3 (length others))))))))
       model)))
 
-(defun sources-naming (entries name)
-  "Parsed sources of ENTRIES that may name NAME (upcased): the file, or only
-its package forms when only they do. → (values sources skipped)."
-  (let ((sources '())
-        (skipped '()))
+(defun map-sources-naming (function entries name gate)
+  "Call FUNCTION on the parsed source of each of ENTRIES that may name NAME
+(upcased): the file, or only its package forms when only they do. → (values
+skipped left), as INDEX-SCOPE gives them. #192: one parsed file is held at a
+time (it takes about 25 times its size), and GATE can stop the search."
+  (let ((skipped '())
+        (left 0))
     (loop for (path . s) in entries
-          do (cond ((mentions-p (summary-symbols s) name)
-                    (handler-case (push (cached-source path) sources)
-                      (error (e)
-                        (push (cons (relative-name path) (substitute #\Space #\Newline (princ-to-string e)))
-                              skipped))))
-                   ((and (summary-package-text s) (mentions-p (summary-package-symbols s) name))
-                    (push (package-source path s) sources))))
-    (values (nreverse sources) (nreverse skipped))))
+          for in-file = (mentions-p (summary-symbols s) name)
+          when (or in-file
+                   (and (summary-package-text s) (mentions-p (summary-package-symbols s) name)))
+            do (cond ((funcall gate) (incf left))
+                     (in-file
+                      (let ((source (handler-case (cached-source path :keep nil)
+                                      (error (e)
+                                        (push (cons (relative-name path) (substitute #\Space #\Newline (princ-to-string e)))
+                                              skipped)
+                                        nil))))
+                        (when source (funcall function source))))
+                     (t (funcall function (package-source path s)))))
+    (values (nreverse skipped) left)))
 
 (defun indentation-sources (entries)
   "What learning indentation reads of ENTRIES: the macro files, and the

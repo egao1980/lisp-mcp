@@ -101,6 +101,64 @@
     (ok (zerop (hash-table-count lisp-mcp::*running-calls*)) "no call left counted"))
   #-sbcl (skip "the heap guard is SBCL only"))
 
+;;; #192: source-find-references kept the parsed source of every file that
+;;; names the symbol (about 25 times its size each): a few such calls at once on
+;;; a root of many repositories ran the heap out inside a GC, which ends the
+;;; process. A search holds one parsed file at a time, and stops at a time limit
+;;; or when the heap has little room; the answer then says that it is partial.
+
+(defun write-naming-files (root n)
+  "N files under ROOT/repo/ that name idx:target."
+  (index-project root :files 2)
+  (dotimes (i n)
+    (write-project-file root (format nil "repo/src/user~D.lisp" i)
+                        (format nil "(in-package #:idx)~%~%(defun user~D () (target))~%" i))))
+
+(deftest search-holds-one-parsed-file-at-a-time
+  #+sbcl
+  (with-project (root)
+    (write-naming-files root 20)
+    (let ((pointers '()) (most 0)
+          (entries (lisp-mcp::index-scope (lisp-mcp::state-root lisp-mcp::*state*) :keep nil)))
+      (lisp-mcp::map-sources-naming
+       (lambda (source)
+         (sb-ext:gc :full t)
+         (setf most (max most (count-if #'sb-ext:weak-pointer-value pointers)))
+         (push (sb-ext:make-weak-pointer source) pointers))
+       entries "TARGET" (constantly nil))
+      (ok (> (length pointers) 20) (format nil "~D files searched" (length pointers)))
+      ;; the stack is scanned conservatively: a stale reference or two may stay
+      (ok (<= most 4) (format nil "at most ~D earlier files still held" most))))
+  #-sbcl (skip "weak pointers and a full GC of SBCL"))
+
+(deftest search-past-its-time-limit-is-partial
+  (with-project (root)
+    (write-naming-files root 5)
+    (dolist (tool '("source-find-references" "source-find-definitions" "source-packages"))
+      (progv '(lisp-mcp::*search-seconds*) '(0)
+        (let ((out (if (string= tool "source-packages") (call tool) (call tool "symbol" "idx:target"))))
+          (ok (search "PARTIAL" out) out)
+          (ok (search "time limit" out) tool))))
+    ;; a partial package model is not kept for the next call
+    (let ((out (call "source-find-references" "symbol" "idx:target")))
+      (ok (not (search "PARTIAL" out)) "a search in time is complete")
+      (ok (search "references to IDX:TARGET" out) out)
+      (ok (search "repo/src/user4.lisp" out)))))
+
+(deftest search-with-a-full-heap-is-partial
+  (with-project (root)
+    (write-naming-files root 5)
+    (let* ((lisp-mcp::*project-heap-fraction* 0)
+           (out (call "source-find-references" "symbol" "idx:target")))
+      (ok (search "PARTIAL" out) out)
+      (ok (search "heap" out)))))
+
+(deftest heap-limits-leave-room-for-the-copying-gc
+  ;; a GC copies what lives: past half of the dynamic space it may not fit
+  (ok (<= lisp-mcp::*heap-limit-fraction* 1/2))
+  (ok (< lisp-mcp::*project-heap-fraction* lisp-mcp::*heap-limit-fraction*)
+      "a search ends itself before the guard stops every call"))
+
 (deftest file-in-no-repository-reads-a-narrow-scope
   ;; #138: a file with no .git above it read the whole root, every Lisp file
   ;; under a home-directory root

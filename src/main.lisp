@@ -48,15 +48,18 @@ a bad value, STACK-CLI:CLI-USAGE-ERROR for a stray argument."
 
 (defun wait-for-http-server (server &key (poll 0.5))
   "Block while SERVER runs; stop it when the wait ends, also on an interrupt
-(C-c, SIGINT) or a process exit (SIGTERM). → NIL"
-  (unwind-protect
-       (handler-case
-           (loop while (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "RUNNING-P" server)
-                 do (sleep poll))
-         ;; #116: Ctrl-C on every Lisp process-protocol supports
-         (process-protocol:user-interrupt () nil))
-    (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "STOP" server)
-    (setf *http-server* nil))
+(C-c, SIGINT) or a process exit (SIGTERM). The log says which (#192). → NIL"
+  (let ((reason "the process was told to exit"))
+    (unwind-protect
+         (handler-case
+             (progn (loop while (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "RUNNING-P" server)
+                          do (sleep poll))
+               (setf reason "the HTTP listener stopped"))
+           ;; #116: Ctrl-C on every Lisp process-protocol supports
+           (process-protocol:user-interrupt () (setf reason "interrupted")))
+      (server-log "server ended: ~A" reason)
+      (uiop:symbol-call "HTTP-SERVER-PROTOCOL" "STOP" server)
+      (setf *http-server* nil)))
   nil)
 
 (defparameter *serving-specials*
@@ -76,6 +79,20 @@ the trace stream, go to FILE (appended); nothing reaches a client console."
             *error-output* stream
             *trace-output* stream)
       stream)))
+
+(defun log-unhandled-conditions ()
+  "#192: a condition no handler takes, in any thread, is logged with its time
+before the debugger hook that was there runs (in the saved executable: the
+backtrace, then exit). Running out of heap inside a GC is no condition: the
+runtime writes that to the process's stderr, which the launcher keeps."
+  #+sbcl
+  (let ((next sb-ext:*invoke-debugger-hook*))
+    (setf sb-ext:*invoke-debugger-hook*
+          (lambda (condition hook)
+            (server-log "unhandled ~A in thread ~A: ~A" (type-of condition)
+                        (bt2:thread-name (bt2:current-thread)) condition)
+            (when next (funcall next condition hook)))))
+  nil)
 
 (defun http-token (opts)
   "#118: the bearer token HTTP mode requires: the first line of --token-file,
@@ -129,6 +146,7 @@ the old names). Each endpoint has its own sessions and images."
            (finish-output)
            (return-from main nil)))
     (open-server-log (getf opts :log))
+    (when (getf opts :log) (log-unhandled-conditions))
     (let* ((root (cli-roots opts))
            (tools (let ((spec (getf opts :tools)))
                     (and spec (plusp (length (string-trim " " spec))) spec)))
@@ -156,9 +174,16 @@ the old names). Each endpoint has its own sessions and images."
                 (asdf:load-system "lisp-mcp/http")))
             ;; serve-http returns once the listener runs: wait here, or the
             ;; process (a saved executable, the .ros script) ends with MAIN
-            (setf *http-server* (funcall 'serve-http endpoints
+            (setf *http-server*
+                  (handler-case (funcall 'serve-http endpoints
                                          :host host :port port :token token
-                                         :orphan-timeout (getf opts :orphan-timeout)))
+                                         :orphan-timeout (getf opts :orphan-timeout))
+                    (cannot-listen (e)              ; #192: one line, no backtrace
+                      (if *server-log*
+                          (server-log "~A" e)
+                          (format *error-output* "~&lisp-mcp: ~A~%" e))
+                      (finish-output *error-output*)
+                      (uiop:quit 3))))
             (let ((roots (mapcar #'namestring (state-roots (server-state server)))))
               (server-log "lisp-mcp ~A: listening on http://~A:~D/ (endpoints ~{~A~^ ~}; root~P ~{~A~^, ~}; token ~:[off~;on~])"
                           *version* host port (mapcar #'first endpoints)
