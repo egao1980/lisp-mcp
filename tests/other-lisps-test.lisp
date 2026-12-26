@@ -44,3 +44,34 @@
                      (multiple-value-bind (text error) (rcall lisp "repl-run-tests" "system" name "timeout" 600)
                        (ok (and (not error) (search "demo94 tested on" text)) (format nil "~A: repl-run-tests" lisp))))
                 (rcall lisp "repl-disconnect"))))))))
+
+(deftest compile-a-form-on-other-lisps
+  ;; #185: ABCL refused the file's name as the name of a buffer
+  (dolist (implementation *other-lisps*)
+    (let ((lisp (installed-ros-lisp implementation)))
+      (if (null lisp)
+          (skip (format nil "~A: not installed with Roswell" implementation))
+          (with-project (root)
+            (write-project-file root "demo185.lisp"
+                                "(in-package #:cl-user)
+
+(defun demo185 (x) (* 2 x))
+
+(defun demo185-warns () (demo185-undefined 1))
+")
+            (flet ((compiles (what &rest arguments)
+                     (multiple-value-bind (text error)
+                         (apply #'rcall lisp "repl-compile" "path" "demo185.lisp" arguments)
+                       (ok (and (not error) (search " ok (" text))
+                           (format nil "~A, ~A: ~A" lisp what (head-lines text 1))))))
+              (multiple-value-bind (text error)
+                  (rcall lisp "repl-spawn" "command" (format nil "ros -L ~A +Q run --" lisp))
+                (ok (not error) (format nil "~A spawned: ~A" lisp (head-lines text 1))))
+              (unwind-protect
+                   (progn
+                     (compiles "a form" "locator" "defun demo185")
+                     (ok (search "=> 42" (rcall lisp "repl-eval" "code" "(cl-user::demo185 21)"))
+                         (format nil "~A: it is defined" lisp))
+                     (compiles "a form with a warning" "locator" "defun demo185-warns")
+                     (compiles "the file"))
+                (rcall lisp "repl-disconnect"))))))))

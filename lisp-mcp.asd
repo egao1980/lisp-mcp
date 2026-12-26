@@ -1,12 +1,12 @@
 (defsystem "lisp-mcp"
-  :version "0.34.0"
+  :version "0.34.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.5.3")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.14.5")
+               (:version "repl-protocol" "0.14.6")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.2")
