@@ -48,14 +48,12 @@ ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
       (alexandria:starts-with-subseq "/.well-known/" path)))
 
 (defun answer-http-request (env endpoints authenticate orphan-timeout)
-  "Health, then the token, then the endpoint of the path, then the root header,
-then that endpoint's MCP app with its server and state bound. AUTHENTICATE
-(#177): the endpoints' :AUTHENTICATE function, or NIL. It runs here too, so
-only a caller with the token learns which paths and roots exist."
+  "The token, then the endpoint of the path, then the root header, then that
+endpoint's MCP app with its server and state bound. AUTHENTICATE (#177): the
+endpoints' :AUTHENTICATE function, or NIL. It runs here too, so only a caller
+with the token learns which paths and roots exist."
   (let ((endpoint (find (or (getf env :path-info) "/") endpoints :key #'first :test #'string=)))
-    (cond ((and (eq (getf env :request-method) :get) (equal (getf env :path-info) "/health"))
-           (list 200 '(:content-type "text/plain") (list (format nil "lisp-mcp ~A~%" *version*))))
-          ((oauth-path-p (or (getf env :path-info) "/"))
+    (cond ((oauth-path-p (or (getf env :path-info) "/"))
            (list 404 '(:content-type "text/plain")
                  (list (format nil "No OAuth here: this server takes a static bearer token, which `lisp-mcp.sh server headers` (Windows: lisp-mcp.ps1) prints for the client's headersHelper.~%"))))
           ((and authenticate (null (funcall authenticate env)))
@@ -81,6 +79,18 @@ only a caller with the token learns which paths and roots exist."
                            (alexandria:when-let ((space (find-space state session)))
                              (setf (space-ended space) t)))
                          response))))))))))
+
+(defun http-app (endpoints authenticate orphan-timeout)
+  "The server's Clack app: health for anyone, then the Host / Origin guard, then
+ANSWER-HTTP-REQUEST. #195: a page with a rebound name gets the guard's 403 and
+nothing else, so it cannot learn which paths and directories exist."
+  (let ((guarded (middleware-cors:wrap-origin-guard
+                  (lambda (env)
+                    (answer-http-request env endpoints authenticate orphan-timeout)))))
+    (lambda (env)
+      (if (and (eq (getf env :request-method) :get) (equal (getf env :path-info) "/health"))
+          (list 200 '(:content-type "text/plain") (list (format nil "lisp-mcp ~A~%" *version*)))
+          (funcall guarded env)))))
 
 (defun new-session-id ()
   "A session id: 24 CSPRNG octets (crypto-protocol:generate-key, OpenSSL's
@@ -112,6 +122,7 @@ the images of an ended session wait to be adopted before they are stopped
                                          :authenticate authenticate
                                          :session-id-function #'new-session-id))))
          (io (mapcar #'symbol-value *io-syntax-specials*))
+         (app (http-app endpoints authenticate orphan-timeout))
          (limits (list *max-output-lines* *max-output-chars* *default-verbose*)))
     (handler-case
         (http-server-protocol:serve
@@ -120,7 +131,7 @@ the images of an ended session wait to be adopted before they are stopped
            (progv *io-syntax-specials* io
              (destructuring-bind (lines chars verbose) limits
                (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
-                 (answer-http-request env endpoints authenticate orphan-timeout)))))
+                 (funcall app env)))))
          :host host :port port
          ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
          ;; unless the caller picked a backend

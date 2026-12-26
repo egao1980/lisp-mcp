@@ -231,8 +231,8 @@ one), stopped after."
             (ignore-errors (funcall a "repl-disconnect" "connection" "slow"))))))))
 
 (defun raw-http (port method path &key headers (body ""))
-  "One request with a plain socket; HEADERS an alist. → the status code, and
-the response header lines (strings, without CR)."
+  "One request with a plain socket; HEADERS an alist. → the status code, the
+response header lines (strings, without CR), and the body's text."
   (let ((socket (usocket:socket-connect "127.0.0.1" port :element-type 'character :timeout 30))
         (crlf (coerce '(#\Return #\Newline) 'string)))
     (unwind-protect
@@ -250,7 +250,10 @@ the response header lines (strings, without CR)."
              (values (parse-integer status-line :start (1+ (position #\Space status-line)) :junk-allowed t)
                      (loop for line = (string-right-trim '(#\Return) (read-line stream nil ""))
                            until (string= line "")
-                           collect line))))
+                           collect line)
+                     (with-output-to-string (text)
+                       (loop for char = (read-char stream nil)
+                             while char do (write-char char text))))))
       (usocket:socket-close socket))))
 
 (deftest nothing-unasked-reaches-an-http-client
@@ -341,6 +344,40 @@ the response header lines (strings, without CR)."
             "a foreign Origin")
         (ok (eql 200 (raw-http port "GET" "/health" :headers `(("Host" . ,host))))
             "health answers without the token")))))
+
+(deftest the-guard-runs-before-the-root-check
+  ;; #195: a page with a rebound name must not learn which directories exist
+  (with-project (root)
+    (flet ((answer (port dir &rest headers)
+             (multiple-value-bind (status lines body)
+                 (raw-http port "POST" "/mcp" :body (legacy-initialize 1)
+                                              :headers `(,@headers ("Lisp-Mcp-Root" . ,dir)))
+               (declare (ignore lines))
+               (list status body)))
+           (stranger (port) `("Host" . ,(format nil "evil.example:~D" port)))
+           (local (port) `("Host" . ,(format nil "127.0.0.1:~D" port))))
+      (let ((there (uiop:native-namestring root))
+            (missing (uiop:native-namestring (merge-pathnames "no-such-dir/" root)))
+            (evil '("Origin" . "http://evil.example")))
+        (testing "no token"
+          (let ((*test-token* nil))
+            (with-http-server (port root)
+              (let ((refused (answer port there (stranger port))))
+                (ok (eql 403 (first refused)))
+                (ok (equal refused (answer port missing (stranger port))) "a foreign Host"))
+              (let ((refused (answer port there (local port) evil)))
+                (ok (eql 403 (first refused)))
+                (ok (equal refused (answer port missing (local port) evil)) "a foreign Origin"))
+              (ok (eql 200 (first (answer port there (local port)))) "a local caller is served")
+              (ok (search "Lisp-Mcp-Root" (second (answer port missing (local port))))
+                  "and is told about a wrong root"))))
+        (testing "with a token"
+          (with-http-server (port root)
+            (ok (eql 403 (first (answer port there (stranger port)))) "the guard, then the token")
+            (let ((refused (answer port there (local port))))
+              (ok (eql 401 (first refused)))
+              (ok (equal refused (answer port missing (local port)))
+                  "without the token"))))))))
 
 (deftest the-token-check-is-the-transport-authenticator
   ;; #177: mcp-backend-streamable-http's :authenticate checks the token
