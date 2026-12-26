@@ -68,6 +68,16 @@ and outside the session's root. A PATH-OUTSIDE-ROOT, so its handlers still see i
                      (resource-exhausted-tool c) (resource-exhausted-cause c))))
   (:documentation "#82: a tool exhausted the stack or the heap (a STORAGE-CONDITION, which is no ERROR)."))
 
+(define-condition cannot-listen (lisp-mcp-error)
+  ((host :initarg :host :reader cannot-listen-host)
+   (port :initarg :port :reader cannot-listen-port)
+   (cause :initarg :cause :reader cannot-listen-cause))
+  (:report (lambda (c s)
+             (format s "cannot listen on ~A:~D; is another server there, or a process one started? (~A)"
+                     (cannot-listen-host c) (cannot-listen-port c)
+                     (substitute #\Space #\Newline (princ-to-string (cannot-listen-cause c))))))
+  (:documentation "#192: SERVE-HTTP could not bind its port."))
+
 (define-condition bad-argument (lisp-mcp-error simple-condition) ()
   (:report (lambda (c s)
              (apply #'format s (simple-condition-format-control c) (simple-condition-format-arguments c))))

@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.33.0"
+  :version "0.34.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -79,6 +79,8 @@
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.8.1")
                (:version "http-server-backend-async" "0.1.0")
                (:version "http-server-protocol" "0.9.0")
+               ;; #192: on Windows an image does not keep a dead server's port bound
+               (:version "io-socket" "0.16.1")
                ;; session ids: crypto-protocol's GENERATE-KEY reads OpenSSL's
                ;; RAND_bytes through cl-stack-ssl (the server backend loads it anyway).
                ;; No ironclad: too slow to load for a tool binary (tested).

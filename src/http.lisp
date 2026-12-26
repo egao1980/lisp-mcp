@@ -41,6 +41,12 @@ ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
             (bt2:with-lock-held ((state-spaces-lock state))
               (remhash (space-key space) (state-spaces state)))))))))
 
+(defun oauth-path-p (path)
+  "#190: a path an MCP client asks for after a 401, looking for OAuth: metadata
+(/.well-known/…) or its default registration endpoint."
+  (or (string= path "/register")
+      (alexandria:starts-with-subseq "/.well-known/" path)))
+
 (defun answer-http-request (env endpoints authenticate orphan-timeout)
   "Health, then the token, then the endpoint of the path, then the root header,
 then that endpoint's MCP app with its server and state bound. AUTHENTICATE
@@ -49,6 +55,9 @@ only a caller with the token learns which paths and roots exist."
   (let ((endpoint (find (or (getf env :path-info) "/") endpoints :key #'first :test #'string=)))
     (cond ((and (eq (getf env :request-method) :get) (equal (getf env :path-info) "/health"))
            (list 200 '(:content-type "text/plain") (list (format nil "lisp-mcp ~A~%" *version*))))
+          ((oauth-path-p (or (getf env :path-info) "/"))
+           (list 404 '(:content-type "text/plain")
+                 (list (format nil "No OAuth here: this server takes a static bearer token, which `lisp-mcp.sh server headers` (Windows: lisp-mcp.ps1) prints for the client's headersHelper.~%"))))
           ((and authenticate (null (funcall authenticate env)))
            '(401 (:content-type "text/plain" :www-authenticate "Bearer")
              ("Authorization: Bearer <token> required")))
@@ -104,16 +113,19 @@ the images of an ended session wait to be adopted before they are stopped
                                          :session-id-function #'new-session-id))))
          (io (mapcar #'symbol-value *io-syntax-specials*))
          (limits (list *max-output-lines* *max-output-chars* *default-verbose*)))
-    (http-server-protocol:serve
-     (lambda (env)
-       ;; a server thread starts with the standard printer settings (#90)
-       (progv *io-syntax-specials* io
-         (destructuring-bind (lines chars verbose) limits
-           (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
-             (answer-http-request env endpoints authenticate orphan-timeout)))))
-     :host host :port port
-     ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
-     ;; unless the caller picked a backend
-     :backend
-     (or http-server-protocol:*http-server-backend*
-         (http-server-backend-async:make-async-backend)))))
+    (handler-case
+        (http-server-protocol:serve
+         (lambda (env)
+           ;; a server thread starts with the standard printer settings (#90)
+           (progv *io-syntax-specials* io
+             (destructuring-bind (lines chars verbose) limits
+               (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
+                 (answer-http-request env endpoints authenticate orphan-timeout)))))
+         :host host :port port
+         ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
+         ;; unless the caller picked a backend
+         :backend
+         (or http-server-protocol:*http-server-backend*
+             (http-server-backend-async:make-async-backend)))
+        (http-server-protocol:http-server-bind-error (e)
+          (error 'cannot-listen :host host :port port :cause e)))))

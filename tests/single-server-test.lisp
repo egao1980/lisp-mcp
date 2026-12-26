@@ -363,6 +363,67 @@ the response header lines (strings, without CR)."
                                                   :headers `(("Host" . ,host) ("Authorization" . ,*test-token*))))
             "the token without Bearer")))))
 
+(deftest no-oauth-here
+  ;; #190: a client that got a 401 looks for OAuth metadata and registers
+  ;; itself. A 401 there too left it in that state; 404 says there is no OAuth.
+  (with-project (root)
+    (with-http-server (port root)
+      (let ((headers `(("Host" . ,(format nil "127.0.0.1:~D" port)))))
+        (dolist (path '("/.well-known/oauth-protected-resource"
+                        "/.well-known/oauth-protected-resource/code"
+                        "/.well-known/oauth-authorization-server"
+                        "/.well-known/openid-configuration"))
+          (ok (eql 404 (raw-http port "GET" path :headers headers)) path))
+        (ok (eql 404 (raw-http port "POST" "/register" :headers headers :body "{}"))
+            "dynamic client registration")))))
+
+;;; #192: a server's end leaves its reason in the log.
+
+(defun call-with-server-log (function)
+  "Call FUNCTION with *SERVER-LOG* a string stream. → what was logged."
+  (with-output-to-string (log)
+    (let ((lisp-mcp::*server-log* log))
+      (funcall function))))
+
+(deftest a-taken-port-is-one-line
+  (with-project (root)
+    (with-http-server (port root)
+      (let ((e (handler-case
+                   (progn (http-server-protocol:stop
+                           (lisp-mcp:serve-http (lisp-mcp:make-lisp-mcp-server :root root)
+                                                :port port :token *test-token*))
+                     nil)
+                 (error (e) e))))
+        (ok (typep e 'lisp-mcp::cannot-listen) (princ-to-string (type-of e)))
+        (let ((text (princ-to-string e)))
+          (ok (search (format nil "cannot listen on 127.0.0.1:~D" port) text) text)
+          (ok (not (find #\Newline text)) "one line"))))))
+
+(deftest an-unhandled-condition-is-logged
+  #+sbcl
+  (let* ((passed-on nil)
+         (sb-ext:*invoke-debugger-hook* (lambda (c hook) (declare (ignore hook)) (setf passed-on c)))
+         (condition (make-condition 'simple-error :format-control "boom ~D" :format-arguments '(42)))
+         (text (call-with-server-log
+                (lambda ()
+                  (lisp-mcp::log-unhandled-conditions)
+                  (funcall sb-ext:*invoke-debugger-hook* condition nil)))))
+    (ok (search "unhandled SIMPLE-ERROR" text) text)
+    (ok (search "boom 42" text))
+    (ok (eq condition passed-on) "then the hook that was there runs"))
+  #-sbcl (skip "SBCL's debugger hook"))
+
+(deftest a-normal-end-is-logged
+  (with-project (root)
+    (let* ((port (free-port))
+           (server (lisp-mcp:serve-http (lisp-mcp:make-lisp-mcp-server :root root)
+                                        :port port :token *test-token*))
+           (text (call-with-server-log
+                  (lambda ()
+                    (http-server-protocol:stop server)
+                    (lisp-mcp::wait-for-http-server server :poll 0.05)))))
+      (ok (search "server ended: " text) text))))
+
 (deftest edits-stay-in-the-session-root
   (with-project (root)
     (write-project-file root "outside.lisp" "(defun outside () 1)")
