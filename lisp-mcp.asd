@@ -77,6 +77,8 @@
   ;; HTTP/1.1 server backend (io-socket, event-backend-libuv), not hunchentoot.
   ;; #177: 0.8.1's :authenticate (bearer-authenticator) checks the token
   :depends-on ("lisp-mcp" (:version "mcp-backend-streamable-http" "0.8.1")
+               ;; #195: the Host / Origin guard, before the token and the root
+               (:version "middleware-cors" "0.4.0")
                (:version "http-server-backend-async" "0.1.0")
                (:version "http-server-protocol" "0.9.0")
                ;; #192: on Windows an image does not keep a dead server's port bound
