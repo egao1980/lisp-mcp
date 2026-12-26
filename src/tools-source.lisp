@@ -34,10 +34,11 @@ CONN (or NIL): it names the capability and lists what CONN offers."
 ;;; interrupted with HEAP-LIMIT-REACHED, which CAPABILITY-HANDLER turns into a
 ;;; RESOURCE-EXHAUSTED tool error; unwinding the call frees what it held.
 
-(defparameter *heap-limit-fraction* 0.75
+(defparameter *heap-limit-fraction* 1/2
   "Running tool calls stop when the heap in use after a GC is above this
 fraction of the dynamic space (#139): the rest is room for the copying GC and
-for what a fast call conses before the guard runs. NIL or 0: no guard.")
+for what a fast call conses before the guard runs. #192: at 3/4 a GC that had
+to copy most of what lives still ran out. NIL or 0: no guard.")
 
 (define-condition heap-limit-reached (storage-condition)
   ((usage :initarg :usage :reader heap-limit-usage)
@@ -85,19 +86,23 @@ HEAP-LIMIT-REACHED when the heap is above *HEAP-LIMIT-FRACTION* of its size."
       (let ((usage (sb-kernel:dynamic-usage))
             (limit (floor (* fraction (sb-ext:dynamic-space-size)))))
         (when (> usage limit)
-          (loop for thread in (bt2:with-lock-held (*running-calls-lock*)
-                                (alexandria:hash-table-keys *running-calls*))
-                unless (eq thread (bt2:current-thread))
-                  do (handler-case
-                         (bt2:interrupt-thread
-                          thread (lambda ()
-                                   ;; once per call: not again while it unwinds,
-                                   ;; nothing once it ended
-                                   (let ((stop *call-stop*))
-                                     (when (and stop (not (car stop)))
-                                       (setf (car stop) t)
-                                       (error 'heap-limit-reached :usage usage :limit limit)))))
-                       (error () nil)))))))
+          (let ((threads (remove (bt2:current-thread)
+                                 (bt2:with-lock-held (*running-calls-lock*)
+                                   (alexandria:hash-table-keys *running-calls*)))))
+            (dolist (thread threads)
+              (handler-case
+                  (bt2:interrupt-thread
+                   thread (lambda ()
+                            ;; once per call: not again while it unwinds,
+                            ;; nothing once it ended
+                            (let ((stop *call-stop*))
+                              (when (and stop (not (car stop)))
+                                (setf (car stop) t)
+                                (error 'heap-limit-reached :usage usage :limit limit)))))
+                (error () nil)))
+            (when threads
+              (server-log "heap guard: ~D MB in use after a GC, limit ~D MB; stopped ~D running call~:P"
+                          (round usage (expt 2 20)) (round limit (expt 2 20)) (length threads))))))))
   nil)
 
 #+sbcl (pushnew 'heap-guard sb-ext:*after-gc-hooks*)
@@ -274,9 +279,11 @@ BAD-ARGUMENT that lists what to use instead."
 about 25 times its size in the heap; the files past the limit are left out
 with a note. The largest repositories in use (CCL, SBCL) stay under it.")
 
-(defparameter *project-heap-fraction* 6/10
+(defparameter *project-heap-fraction* 4/10
   "#137: a project scan reads another file only while the heap in use is
-under this fraction of the dynamic space (checked again after a full GC).")
+under this fraction of the dynamic space (checked again after a full GC).
+Under *HEAP-LIMIT-FRACTION*, so a scan ends itself, with what it has, before
+the guard stops every running call (#192).")
 
 (defun heap-headroom-p ()
   "True while the heap in use is under *PROJECT-HEAP-FRACTION* of the heap's
@@ -342,6 +349,31 @@ exhaust the heap. Second value: ((relative-name . reason) ...) for those."
               (loop for (name . reason) in (subseq skipped 0 (min 5 (length skipped)))
                     collect (format nil "~A: ~A" name
                                     (if (> (length reason) 160) (format nil "~A~A" (subseq reason 0 160) (code-char 8230)) reason))))))
+
+(defun partial-note (gate left)
+  "#192: what a search says when GATE stopped it with LEFT files to go, or \"\"."
+  (if (plusp left)
+      (format nil "PARTIAL: ~A; ~D file~:P not searched. Search a narrower root, or call again (indexed files are not read again).~%"
+              (funcall gate) left)
+      ""))
+
+(defun search-root (name line-function)
+  "#192: search the session root for NAME (upcased) one file at a time.
+LINE-FUNCTION takes the package model and a parsed source and returns the text
+of its hits, a list of lines; it must not return the source or its nodes.
+→ (values lines model note file-count); NOTE names the files left out."
+  (let ((gate (make-search-gate)) (root (state-root *state*)))
+    (multiple-value-bind (entries skipped left) (index-scope root :keep nil :gate gate)
+      (let ((model (scope-package-model entries root :keep (zerop left)))
+            (lines '()))
+        (multiple-value-bind (missed unread)
+            (map-sources-naming (lambda (source)
+                                  (setf lines (revappend (funcall line-function model source) lines)))
+                                entries name gate)
+          (values (nreverse lines) model
+                  (concatenate 'string (partial-note gate (+ left unread))
+                               (skipped-note (append skipped missed)))
+                  (length entries)))))))
 
 
 ;;; Source tools (read only)
@@ -468,67 +500,72 @@ used, so nothing is interned."
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can define it
-    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
-      (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
-        (let* ((model (scope-package-model entries (state-root *state*)))
-               (defs (src:find-definitions model package name :sources sources)))
-          (concatenate
-           'string
-           (if defs
-               (with-text (s)
-                 (loop for (ps . entry) in defs
-                       for node = (src:outline-entry-node entry)
-                       do (format s "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
-                                  (position-string ps (src:node-start node))
-                                  (src:outline-entry-kind entry) (src:outline-entry-name entry) (path-and-selector node (src:outline-entry-kind entry) (src:outline-entry-name entry)))))
-               (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) (length entries)))
-           (skipped-note (append skipped missed))
-           (live-section args "definitions"
-                         (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name)))))))))))
+    (multiple-value-bind (lines model note files)
+        (search-root (string-upcase name)
+                     (lambda (model source)
+                       (loop for (ps . entry) in (src:find-definitions model package name :sources (list source))
+                             for node = (src:outline-entry-node entry)
+                             collect (format nil "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
+                                             (position-string ps (src:node-start node))
+                                             (src:outline-entry-kind entry) (src:outline-entry-name entry)
+                                             (path-and-selector node (src:outline-entry-kind entry) (src:outline-entry-name entry))))))
+      (concatenate
+       'string
+       (if lines
+           (with-text (s) (dolist (line lines) (write-string line s)))
+           (format nil "No static definition of ~A in ~D files~%" (display-symbol model package name) files))
+       note
+       (live-section args "definitions"
+                     (lambda (conn) (render-xrefs (repl:repl-find-definitions conn (qualified package name)))))))))
 
 (define-tool "source-find-references"
     (args :description "References to a symbol, defpackage designators included." :group :source)
     (input-schema +symbol+ +package+ +live+ +live-connection+)
   (multiple-value-bind (package name) (symbol-args args)
     ;; #91: the index names the files that can refer to it
-    (multiple-value-bind (entries skipped) (index-scope (state-root *state*) :keep nil)
-      (multiple-value-bind (sources missed) (sources-naming entries (string-upcase name))
-        (let* ((model (scope-package-model entries (state-root *state*)))
-               (refs (src:find-references model package name :sources sources)))
-          (concatenate
-           'string
-           (with-text (s)
-             (format s "~D reference~:P to ~A~%" (length refs) (display-symbol model package name))
-             (loop for (ps . node) in refs
-                   do (format s "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
-                              (position-string ps (src:node-start node)) (src:node-text node)
-                              ;; an operator: the call's selector
-                              (pattern-text (let ((parent (src:node-parent node)))
-                                              (if (and parent (eq (src:node-kind parent) :list)
-                                                       (eq node (first (src:node-forms parent))))
-                                                  parent
-                                                  node))))))
-           (skipped-note (append skipped missed))
-           (live-section args "who-calls"
-                         (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
-           (live-section args "who-references"
-                         (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name)))))))))))
+    (multiple-value-bind (lines model note)
+        (search-root (string-upcase name)
+                     (lambda (model source)
+                       (loop for (ps . node) in (src:find-references model package name :sources (list source))
+                             collect (format nil "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
+                                             (position-string ps (src:node-start node)) (src:node-text node)
+                                             ;; an operator: the call's selector
+                                             (pattern-text (let ((parent (src:node-parent node)))
+                                                             (if (and parent (eq (src:node-kind parent) :list)
+                                                                      (eq node (first (src:node-forms parent))))
+                                                                 parent
+                                                                 node)))))))
+      (concatenate
+       'string
+       (with-text (s)
+         (format s "~D reference~:P to ~A~%" (length lines) (display-symbol model package name))
+         (dolist (line lines) (write-string line s)))
+       note
+       (live-section args "who-calls"
+                     (lambda (conn) (render-xrefs (repl:repl-xref conn :calls (qualified package name)))))
+       (live-section args "who-references"
+                     (lambda (conn) (render-xrefs (repl:repl-xref conn :references (qualified package name)))))))))
 
 (define-tool "source-packages"
     (args :description "Packages the project defines: nicknames, uses, exports, location." :group :source)
     (input-schema)
   ;; #91: from the package forms the index keeps
-  (let* ((entries (index-scope (state-root *state*) :keep nil))
-         (packages (src:package-model-packages (scope-package-model entries (state-root *state*)))))
-    (if (null packages)
-        (format nil "No package definitions in ~D files~%" (length entries))
-        (with-text (s)
-          (dolist (p packages)
-            (let ((ps (src:package-info-source p)) (node (src:package-info-node p)))
-              (format s "~A~@[ (nicknames ~{~A~^ ~})~]~@[  ~A~]~%  use ~{~A~^ ~}; ~D export~:P~@[; local nicknames ~{~A~^ ~}~]~%"
-                      (src:package-info-name p) (src:package-info-nicknames p)
-                      (and ps node (format nil "~A:~A" (relative-name (src:parsed-source-path ps))
-                                           (position-string ps (src:node-start node))))
-                      (src:package-info-use p) (length (src:package-info-exports p))
-                      (loop for (nick . target) in (src:package-info-local-nicknames p)
-                            collect (format nil "~A=~A" nick target)))))))))
+  (let ((gate (make-search-gate)) (root (state-root *state*)))
+    (multiple-value-bind (entries skipped left) (index-scope root :keep nil :gate gate)
+      (declare (ignore skipped))
+      (let ((packages (src:package-model-packages (scope-package-model entries root :keep (zerop left)))))
+        (concatenate
+         'string
+         (if (null packages)
+             (format nil "No package definitions in ~D files~%" (length entries))
+             (with-text (s)
+               (dolist (p packages)
+                 (let ((ps (src:package-info-source p)) (node (src:package-info-node p)))
+                   (format s "~A~@[ (nicknames ~{~A~^ ~})~]~@[  ~A~]~%  use ~{~A~^ ~}; ~D export~:P~@[; local nicknames ~{~A~^ ~}~]~%"
+                           (src:package-info-name p) (src:package-info-nicknames p)
+                           (and ps node (format nil "~A:~A" (relative-name (src:parsed-source-path ps))
+                                                (position-string ps (src:node-start node))))
+                           (src:package-info-use p) (length (src:package-info-exports p))
+                           (loop for (nick . target) in (src:package-info-local-nicknames p)
+                                 collect (format nil "~A=~A" nick target)))))))
+         (partial-note gate left))))))
