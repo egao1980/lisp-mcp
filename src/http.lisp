@@ -127,5 +127,5 @@ the images of an ended session wait to be adopted before they are stopped
          :backend
          (or http-server-protocol:*http-server-backend*
              (http-server-backend-async:make-async-backend)))
-        (http-server-protocol:http-server-bind-error (e)
-          (error 'cannot-listen :host host :port port :cause e)))))
+      (http-server-protocol:http-server-bind-error (e)
+        (error 'cannot-listen :host host :port port :cause e)))))
