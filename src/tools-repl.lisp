@@ -394,10 +394,7 @@ of the source tree."
         (multiple-value-bind (parsed name) (read-project-file (require-arg args "path"))
           (if locator
               (let ((node (locate-in parsed locator)))
-                (render-compile (repl:repl-compile-string c (src:node-text node)
-                                                          :package (src:package-at parsed (src:node-start node))
-                                                          :filename (namestring (src:parsed-source-path parsed))
-                                                          :position (src:node-start node))
+                (render-compile (compile-node c parsed node)
                                 :label (format nil "~A ~A" name (path-string node))))
               (progn
                 (progn (progress 0 1 "Compiling ~A" name)

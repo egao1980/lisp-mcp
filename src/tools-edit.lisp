@@ -75,6 +75,30 @@ other form is a BAD-ARGUMENT that says which forms are taken."
           (t (bad-argument "expected_hash ~S is not a file hash. Pass the 16-hex-digit hash from source-read, or the whole-file sha256:<64 hex> digest from read; re-read ~A for either.~%"
                            given name)))))
 
+(defun readtable-form-text (parsed offset)
+  "Text of a form that gives, in an image, the readtable the file of PARSED has
+selected at OFFSET (#201), or NIL for the standard one. It evaluates the
+selecting form alone, so macro characters set by another top-level form are
+missing, and the image's own readtable stays as it is."
+  (let ((form (src:readtable-declaration-at parsed offset)))
+    (when form
+      (let ((forms (if (string-equal (or (src:node-head-name form) "") "EVAL-WHEN")
+                       ;; below a LET only :EXECUTE would run
+                       (cddr (src:node-forms form))
+                       (list form))))
+        (format nil "(cl:let ((cl:*readtable* cl:*readtable*)) ~{~A~%~} cl:*readtable*)"
+                (mapcar #'src:node-text forms))))))
+
+(defun compile-node (conn parsed node)
+  "Compile NODE of PARSED in the image of CONN, in the package and with the
+readtable in effect there. -> what REPL-COMPILE-STRING returns."
+  (let ((start (src:node-start node)))
+    (repl:repl-compile-string conn (src:node-text node)
+                              :package (src:package-at parsed start)
+                              :readtable (readtable-form-text parsed start)
+                              :filename (namestring (src:parsed-source-path parsed))
+                              :position start)))
+
 (defun compile-forms (forms parsed args)
   "Compiler notes for FORMS (top-level nodes of PARSED), compiled in the
 image; a note when there is no image, or it is not a Lisp one. Stops at a
@@ -88,10 +112,7 @@ debugger entry."
                         (registered-name c) (connection-language c))
                 (with-text (s)
                   (dolist (form forms)
-                    (let ((compiled (repl:repl-compile-string c (src:node-text form)
-                                                              :package (src:package-at parsed (src:node-start form))
-                                                              :filename (namestring (src:parsed-source-path parsed))
-                                                              :position (src:node-start form))))
+                    (let ((compiled (compile-node c parsed form)))
                       (write-string (render-compile compiled :label (format nil "compiled ~A" (path-string form))) s)
                       (when (typep compiled 'repl:debugger-state) (return)))))))
         ((or no-connection unknown-connection) (e)

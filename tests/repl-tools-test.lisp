@@ -108,6 +108,76 @@
              (ok (search "compile ok" text) text)))
       (call "repl-disconnect"))))
 
+;;; #201: a form is compiled with the readtable its file selects.
+
+(defparameter *bracket-file*
+  "(in-package #:cl-user)
+
+(defun plain () (list 'before))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (setf *readtable* (bracket-readtable)))
+
+(defun pair () [1 2])
+
+(eval-when (:compile-toplevel :load-toplevel)
+  (setf *readtable* (bracket-readtable))
+  (print 'selected))
+
+(defun again () [3 4])
+
+(setf *readtable* (copy-readtable nil))
+
+(defun after-it () (list 'after))
+
+(setf *readtable* 'none)
+
+(defun broken () [5 6])
+")
+
+(defparameter *bracket-readtable-code*
+  "(defun bracket-readtable ()
+     (let ((table (copy-readtable nil)))
+       (set-syntax-from-char (code-char 93) (code-char 41) table)
+       (set-macro-character (code-char 91)
+                            (lambda (stream char)
+                              (declare (ignore char))
+                              (cons 'vector (read-delimited-list (code-char 93) stream t)))
+                            nil table)
+       table))")
+
+(deftest forms-compile-in-the-readtable-of-their-file
+  (with-project (root)
+    (write-project-file root "brackets.lisp" *bracket-file*)
+    (call "repl-spawn")
+    (unwind-protect
+         (flet ((value (code) (call "repl-eval" "code" code))
+                (compiled (locator)
+                  (let ((text (call "repl-compile" "path" "brackets.lisp" "locator" locator)))
+                    (ok (search "ok (0 notes)" text) text))))
+           (value *bracket-readtable-code*)
+           (testing "repl-compile"
+             (compiled "defun pair")
+             (ok (search "=> #(1 2)" (value "(pair)"))))
+           (testing "an eval-when for compile time only, whose last value is no readtable"
+             (compiled "defun again")
+             (ok (search "=> #(3 4)" (value "(again)"))))
+           (testing "before the selection, and after a switch back"
+             (compiled "defun plain")
+             (compiled "defun after-it"))
+           (testing "edit with compile"
+             (let ((text (edit "op" "replace" "path" "brackets.lisp" "locator" "defun pair"
+                               "code" "(defun pair () [7 8 9])" "compile" t)))
+               (ok (search "ok (0 notes)" text) text))
+             (ok (search "=> #(7 8 9)" (value "(pair)"))))
+           (testing "the image keeps its own readtable"
+             (ok (search "=> \"[1\"" (value "(symbol-name '[1)"))))
+           (testing "a selection that gives no readtable is an error in the image"
+             (ok (search "DEBUGGER level 1"
+                         (call "repl-compile" "path" "brackets.lisp" "locator" "defun broken")))
+             (call "debug-invoke-restart" "restart" 0)))
+      (call "repl-disconnect"))))
+
 ;;; #163: the same through an incompatible defstruct redefinition (CONTINUE).
 (deftest restart-after-defstruct-redefinition
   (with-project (root)
