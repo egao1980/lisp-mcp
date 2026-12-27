@@ -14,6 +14,7 @@ environment fallbacks and --help."
                                  :choices '("stdio" "http") :default "stdio")
          (cli-option "root" :list "A directory the tools may use; repeat for more, the first is the default (#127). None: $MCP_PROJECT_ROOT, else the current directory")
          (cli-option "read-root" :list "A directory source-outline, source-read and source-check may read by absolute path; edit refuses it, source-find-* do not scan it; repeat for more (#172)")
+         (cli-option "skip" :list "A directory name, or an absolute path, that scans of the root leave out, besides node_modules; its files can still be read and edited; repeat for more (#213)")
          (cli-option "tools" :string "Tool groups, comma list: source, edit, output, repl, debug, inspect, jobs, ui, or the presets code, image, all (the default)"
                              :env "LISP_MCP_TOOLS")
          (cli-option "tool-list" :choice "Which tools tools/list shows (default all)"
@@ -149,6 +150,7 @@ the old names). Each endpoint has its own sessions and images."
       (unless (eq features *features*) (setf src:*source-features* features)))
     (open-server-log (getf opts :log))
     (when (getf opts :log) (log-unhandled-conditions))
+    (setf *skipped-directories* (append (getf opts :skip) *skipped-directories*))
     (let* ((root (cli-roots opts))
            (tools (let ((spec (getf opts :tools)))
                     (and spec (plusp (length (string-trim " " spec))) spec)))

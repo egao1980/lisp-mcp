@@ -4,7 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.5.4")
+               (:version "lisp-source-protocol" "0.5.5")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                ;; 0.15.0 (#201): :readtable of repl-compile-string
                (:version "repl-protocol" "0.15.0")

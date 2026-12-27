@@ -8,10 +8,11 @@
 ;;; files naming the symbol, source-packages the package forms, indentation
 ;;; the macro files, learned again only when a macro or package form changed.
 
-(defvar *code-index-limit* (* 64 1024 1024)
+(defvar *code-index-limit* (* 160 1024 1024)
   "#91: estimated heap bytes the code index keeps (file summaries, package
 forms, directory listings). Past it the least recently used are dropped, and
-made again when asked for.")
+made again when asked for: a root that does not fit is read over and over
+(#213; 18,000 files in 75,000 directories take about 120 MB).")
 
 (defvar *files-read* nil
   "#91, for tests: bound to a list of one element, CACHED-SOURCE pushes onto
@@ -136,6 +137,22 @@ INDEX-LOCK is held; nothing when the index is not kept on disk."
   (eq :symlink (ignore-errors (fs:file-stat-kind (fs:stat (string-right-trim "/\\" (namestring directory))
                                                           :follow-symlinks nil)))))
 
+(defvar *skipped-directories* '("node_modules")
+  "#213: directories a scan does not go into: a name, for each directory of that
+name, or an absolute path (--skip). A file in one can still be read and edited.")
+
+(defun skipped-directory-p (directory)
+  "#213: *SKIPPED-DIRECTORIES*, and macOS's ~/Library (the data of other apps)."
+  (let ((name (car (last (pathname-directory directory))))
+        (path (string-right-trim "/" (namestring directory))))
+    (or (some (lambda (skipped)
+                (if (find #\/ skipped)
+                    (string= path (string-right-trim "/" skipped))
+                    (equal name skipped)))
+              *skipped-directories*)
+        (and (equal name "Library") (uiop:os-macosx-p)
+             (equal directory (merge-pathnames "Library/" (user-homedir-pathname)))))))
+
 (defun list-directory (directory)
   "→ (values files subdirectories repository-p) of DIRECTORY now: Lisp files, the
 directories that are neither hidden nor symlinks, each sorted, and whether it
@@ -143,7 +160,7 @@ holds .git (a directory, or the file a worktree has)."
   (when *directories-listed* (push (namestring directory) (first *directories-listed*)))
   (flet ((sorted (paths) (sort paths #'string< :key #'namestring)))
     (values (sorted (remove-if-not #'lisp-file-p (uiop:directory-files directory)))
-            (sorted (remove-if (lambda (d) (or (hidden-directory-p d) (symlink-p d)))
+            (sorted (remove-if (lambda (d) (or (hidden-directory-p d) (skipped-directory-p d) (symlink-p d)))
                                (uiop:subdirectories directory)))
             (and (probe-file (merge-pathnames ".git" directory)) t))))
 

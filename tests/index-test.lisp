@@ -205,6 +205,20 @@ the build a call starts gets nowhere."
       (ok (search "target.lisp" text) text)
       (ng (search "PARTIAL" text) text))))
 
+(deftest scans-leave-out-skipped-directories
+  (with-project (root)
+    (write-project-file root "a.lisp" "(defun a () 1)")
+    (write-project-file root "x/node_modules/b.lisp" "(defun b () 1)")
+    (write-project-file root "copies/c.lisp" "(defun c () 1)")
+    (write-project-file root "x/copies/d.lisp" "(defun d () 1)")
+    (flet ((names ()
+             (mapcar #'pathname-name (lisp-mcp::project-files :state (lisp-mcp::make-state :root root)))))
+      (ok (equal '("a" "c" "d") (names)))
+      (let ((lisp-mcp::*skipped-directories*
+              (list (namestring (merge-pathnames "copies/" (truename root))))))
+        (ok (equal '("a" "d" "b") (names)) "a path leaves out that directory")))
+    (ok (search "defun b" (call "source-read" "path" "x/node_modules/b.lisp" "locator" "defun b")))))
+
 (deftest a-repository-ends-where-a-nested-one-starts
   ;; #213: a workspace that is a repository itself holds other checkouts
   (with-project (root)
