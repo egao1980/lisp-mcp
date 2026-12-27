@@ -150,7 +150,9 @@ HTTP-SERVER-PROTOCOL:STOP ends it."
   (let* ((authenticate (and token (mcp-backend-streamable-http:bearer-authenticator
                                    (list (cons token :owner)))))
          (endpoints (loop for (path . server) in (if (listp servers) servers (list (cons path servers)))
-                          do (setf (state-session-timeout (server-state server)) session-timeout)
+                          do (setf (state-session-timeout (server-state server)) session-timeout
+                                   (mcp:mcp-server-instructions server)
+                                   (server-instructions :state (server-state server) :orphan-timeout orphan-timeout))
                           collect (list path server
                                         (mcp-backend-streamable-http:make-mcp-app
                                          server :path path :session-timeout session-timeout

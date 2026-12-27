@@ -250,6 +250,20 @@ one), stopped after."
                      (ok (image-gone-p process 10) "not for ever"))
                 (setf lisp-mcp::*busy-orphan-seconds* busy)))))))))
 
+(deftest the-instructions-tell-when-images-are-stopped
+  ;; #219: a client learns the time this server was started with
+  (with-project (root)
+    (flet ((instructions (tools &rest serve-args)
+             (let* ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tools tools))
+                    (handle (apply #'lisp-mcp:serve-http *server* :port (free-port) :token *test-token* serve-args)))
+               (unwind-protect (mcp:mcp-server-instructions *server*)
+                 (http-server-protocol:stop handle)))))
+      (ok (search "4 hours after the last call" (instructions "image" :orphan-timeout 14400)))
+      (ok (search " 1 hour after the last call" (instructions "image" :orphan-timeout 3600)))
+      (ok (search " 90 seconds after the last call" (instructions "image" :orphan-timeout 90)))
+      (ok (not (search "LAST" (instructions "image"))) "no timeout: nothing to tell")
+      (ok (not (search "LAST" (instructions "code" :orphan-timeout 14400))) "nor without image tools"))))
+
 (deftest a-blocked-eval-does-not-stall-another-session
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)
