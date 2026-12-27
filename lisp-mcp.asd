@@ -1,19 +1,21 @@
 (defsystem "lisp-mcp"
-  :version "0.34.2"
+  :version "0.35.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
                (:version "lisp-source-protocol" "0.5.3")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
-               (:version "repl-protocol" "0.14.6")
+               ;; 0.15.0 (#201): :readtable of repl-compile-string
+               (:version "repl-protocol" "0.15.0")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
                (:version "repl-backend-swank" "0.3.2")
                (:version "repl-backend-slynk" "0.3.2")
                (:version "process-protocol" "0.8.0")
                (:version "process-backend-uiop" "0.3.7")
-               (:version "mcp-protocol" "0.9.0")
+               ;; 0.11.0: make-image-content
+               (:version "mcp-protocol" "0.11.0")
                (:version "mcp-backend-stdio" "0.4.0")
                ;; #90: concurrent serve (0.4.0); 0.6.1 answers a handler's serious-condition
                ;; with -32603 and fixes the barrier at EOF
@@ -26,9 +28,6 @@
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
                (:version "json-protocol" "0.2.0")
-               ;; #151: ui-capture's PNG data in base64. Already loaded through mcp-protocol;
-               ;; named here because tools-ui calls it
-               (:version "encoding-protocol" "0.21.0")
                ;; #157: the command line (typed options, env fallbacks, --help)
                (:version "cli-protocol" "0.3.0")
                (:version "cli-backend-clingon" "0.3.0"))

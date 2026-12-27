@@ -470,13 +470,7 @@ blocks) for a PNG, text alone for an image with no PNG encoder or any other capt
       (:png
        (destructuring-bind (width height size data) more
          (values (format nil "Captured ~A: ~Dx~D PNG, ~D bytes~%" (ui-path-json path) width height size)
-                 (list (mcp:json-object "type" "image" "mimeType" "image/png"
-                                        "data" (if (stringp data)
-                                                   data
-                                                   (stack-encoding:encode
-                                                    (make-array (length data) :element-type '(unsigned-byte 8)
-                                                                              :initial-contents data)
-                                                    :encoding :base64)))))))
+                 (list (mcp:make-image-content (coerce data 'vector) "image/png")))))
       (:no-png
        (destructuring-bind (width height reason) more
          (format nil "Captured ~A: ~Dx~D image, no PNG: ~A~%" (ui-path-json path) width height reason)))
