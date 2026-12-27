@@ -18,6 +18,12 @@ CACHE (NIL: none) → (values text files-read)."
         (lisp-mcp::*source-cache-limit* 1))
     (watched (lambda () (call "source-find-definitions" "symbol" "idx:target")))))
 
+(defun cache-rows (cache sql &rest params)
+  "The rows SQL gives on CACHE's one database, each a list of values."
+  (stack-sql:with-connection (db :driver :sqlite3 :database-name (first (cache-files cache)))
+    (loop for row in (stack-sql:fetch-all (stack-sql:execute db sql params))
+          collect (loop for (nil value) on row by #'cddr collect value))))
+
 (deftest index-cache-warm-start
   ;; #93: a server started on a written cache reads only the files that matter
   (with-project (root)
@@ -26,7 +32,8 @@ CACHE (NIL: none) → (values text files-read)."
       (multiple-value-bind (text read) (cold-find root cache)
         (ok (search "repo/src/target.lisp:3:0 defun TARGET" text) text)
         (ok (> (length read) 20) "the first server reads the project"))
-      (ok (= 1 (length (cache-files cache))) "one cache file for the root, written before the tool returns")
+      (ok (= 1 (length (cache-files cache))) "one database for the root, written and closed")
+      (ok (equal (pathname-type (first (cache-files cache))) "sqlite"))
       (multiple-value-bind (text read) (cold-find root cache)
         (ok (search "repo/src/target.lisp:3:0 defun TARGET" text) text)
         (ok (subsetp read '("target.lisp") :test #'string=) (format nil "read ~{~A~^ ~}" read))))))
@@ -54,25 +61,85 @@ CACHE (NIL: none) → (values text files-read)."
       (ok (> (length read) 20) "without a cache a restart reads the project"))))
 
 (deftest index-cache-ignores-a-stale-or-broken-file
-  ;; #93: a cache file of another lisp-mcp version, or one that does not read,
-  ;; is dropped: no error, the project is read, and a good file is written
-  (dolist (text (list (format nil "(:lisp-mcp-index :version \"0.0.0\")~%") "(:lisp-mcp-index :version ((("))
-    (with-project (root)
-      (index-project root)
-      (let ((cache (index-cache-dir root)))
-        (cold-find root cache)
-        (let ((file (first (cache-files cache))))
-          (with-open-file (out file :direction :output :if-exists :supersede)
-            (write-string text out))
+  ;; #93, #217: rows of another lisp-mcp version, a row that makes no sense and
+  ;; a file that is no database are dropped: no error, the project is read, and
+  ;; good rows are written
+  (flet ((damage (cache how)
+           (ecase how
+             (:version (cache-rows cache "UPDATE file SET stamp = 'lisp-mcp 0.0.0'"))
+             (:row (cache-rows cache "UPDATE file SET symbols = 'x', date = 'y'"))
+             (:schema (cache-rows cache "PRAGMA user_version = 99"))
+             (:garbage (with-open-file (out (first (cache-files cache)) :direction :output :if-exists :supersede)
+                         (dotimes (i 2000) (write-string "not a database " out)))))))
+    (dolist (how '(:version :row :schema :garbage))
+      (with-project (root)
+        (index-project root)
+        (let ((cache (index-cache-dir root)))
+          (cold-find root cache)
+          (damage cache how)
           (multiple-value-bind (found read) (cold-find root cache)
             (ok (search "repo/src/target.lisp:3:0 defun TARGET" found) found)
-            (ok (> (length read) 20) (format nil "~S is not trusted" text)))
-          (let ((header (with-open-file (in (first (cache-files cache)))
-                          (with-standard-io-syntax (let ((*read-eval* nil)) (read in nil))))))
-            (ok (and (consp header) (eq (first header) :lisp-mcp-index)
-                     (equal (getf (rest header) :version)
-                            (asdf:component-version (asdf:find-system "lisp-mcp"))))
-                (format nil "rewritten: ~S" header))))))))
+            (ok (> (length read) 20) (format nil "~A is not trusted" how)))
+          (multiple-value-bind (found read) (cold-find root cache)
+            (ok (search "repo/src/target.lisp:3:0 defun TARGET" found) found)
+            (ok (subsetp read '("target.lisp") :test #'string=) (format nil "~A: written again" how))))))))
+
+(deftest index-cache-writes-only-what-changed
+  ;; #217: a changed file replaces its own row, a deleted one loses its row
+  (with-project (root)
+    (index-project root)
+    (let ((cache (index-cache-dir root)))
+      (cold-find root cache)
+      (let ((count (caar (cache-rows cache "SELECT count(*) FROM file"))))
+        (cache-rows cache "UPDATE file SET checked = checked + 7")
+        (write-changed-file root "repo/src/target.lisp" (format nil "(in-package #:idx)~2%(defun target () 2)~%"))
+        (cold-find root cache)
+        (ok (equal (cache-rows cache "SELECT count(*) FROM file") (list (list count))))
+        (ok (equal (cache-rows cache "SELECT name FROM file WHERE checked <= (SELECT max(checked) FROM file) - 6")
+                   '(("repo/src/target.lisp")))
+            "the other rows were not written again")
+        (delete-file (merge-pathnames "repo/src/target.lisp" root))
+        (cold-find root cache)
+        (ok (equal (cache-rows cache "SELECT count(*) FROM file") (list (list (1- count)))))
+        (ok (null (cache-rows cache "SELECT name FROM file WHERE name = 'repo/src/target.lisp'")))))))
+
+(deftest index-cache-gives-back-what-memory-dropped
+  ;; #217: past the memory limit a summary comes from its row; its file is not read
+  (with-project (root)
+    (index-project root :files 60)
+    (let ((cache (index-cache-dir root)))
+      (cold-find root cache)
+      (let ((lisp-mcp::*code-index-limit* 6000))
+        (multiple-value-bind (text read) (cold-find root cache)
+          (ok (search "repo/src/target.lisp:3:0 defun TARGET" text) text)
+          (ok (subsetp read '("target.lisp") :test #'string=) (format nil "read ~{~A~^ ~}" read)))))))
+
+(deftest index-cache-keeps-a-part-of-a-stopped-build
+  ;; #217: the index thread saves as it goes, so a restart goes on from there
+  (with-project (root)
+    (index-project root :files 60)
+    (let ((cache (index-cache-dir root))
+          (batch lisp-mcp::*index-save-batch*)
+          (real (fdefinition 'lisp-mcp::summarize-source))
+          (saved 0)
+          (reads 0))
+      (unwind-protect
+           (progn
+             ;; global: the index thread sees them
+             (setf lisp-mcp::*index-save-batch* 10
+                   (fdefinition 'lisp-mcp::summarize-source)
+                   (lambda (&rest args)
+                     (when (= (incf reads) 36)
+                       (setf saved (caar (cache-rows cache "SELECT count(*) FROM file")))
+                       (error 'storage-condition))
+                     (apply real args)))
+             (cold-find root cache))
+        (setf lisp-mcp::*index-save-batch* batch
+              (fdefinition 'lisp-mcp::summarize-source) real))
+      (ok (<= 20 saved 35) (format nil "~D rows written while the index was built" saved))
+      (multiple-value-bind (text read) (cold-find root cache)
+        (ok (search "repo/src/target.lisp:3:0 defun TARGET" text) text)
+        (ok (< (length read) 40) (format nil "~D files read" (length read)))))))
 
 (deftest index-cache-command-line
   ;; #93: --index-cache DIR, else LISP_MCP_INDEX_CACHE

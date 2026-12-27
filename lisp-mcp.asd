@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.36.0"
+  :version "0.37.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -32,7 +32,11 @@
                (:version "log-protocol" "0.4.1")
                ;; #157: the command line (typed options, env fallbacks, --help)
                (:version "cli-protocol" "0.3.0")
-               (:version "cli-backend-clingon" "0.3.0"))
+               (:version "cli-backend-clingon" "0.3.0")
+               ;; #217: the code index on disk; sqlite 0.2.1.3 brings its library on every platform
+               (:version "sql-protocol" "0.7.0")
+               (:version "sql-backend-sqlite3" "0.2.4")
+               (:version "sqlite" "0.2.1.3"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
   ;; cl-repo run, cl-repo test), not dependencies.
@@ -52,7 +56,7 @@
                (:file "state")
                (:file "cache")
                (:file "index")
-               (:file "index-file")
+               (:file "index-db")
                (:file "scan-forms")
                (:file "schema")
                (:file "render")
@@ -111,6 +115,7 @@
 (defsystem "lisp-mcp/tests"
   :depends-on ("lisp-mcp" "lisp-mcp/http" "lisp-mcp/check" "json-protocol" "cl-stack-pathlib" "rove" (:version "rove-fixtures" "0.1.2") "usocket" "bordeaux-threads"
                "babel"
+               "sql-protocol"
                ;; #118: the client side of the HTTP tests (the stack's own HTTP client)
                "http-protocol"
                "http-backend-async"
