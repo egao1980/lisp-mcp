@@ -246,6 +246,38 @@ goes after the closing parens."
                 (cl-stack-pathlib:unlink link :missing-ok t)
                 (cl-stack-pathlib:unlink out-link :missing-ok t))))))))
 
+(deftest issue-208-new-file-does-not-leave-the-root-through-a-link
+  "A file not made yet is judged by the directory it would land in."
+  (if (uiop:os-windows-p)
+      (skip "symlinks need a privilege on Windows")
+      (with-project (root)
+        (rove-fixtures:with-fixture (outside project-root)
+          (let ((directory-link (merge-pathnames "out" (truename root)))
+                (file-link (merge-pathnames "dangling.lisp" (truename root))))
+            (cl-stack-pathlib:create-symlink directory-link (truename outside))
+            (cl-stack-pathlib:create-symlink file-link (merge-pathnames "evil.lisp" (truename outside)))
+            (unwind-protect
+                 (progn
+                   (dolist (path '("out/evil.lisp" "out/deep/er/evil.lisp" "dangling.lisp"))
+                     (multiple-value-bind (text error-p)
+                         (edit "op" "new-file" "path" path "code" "(evil)")
+                       (ok error-p path)
+                       (ok (or (search "outside the project root" text)
+                               ;; a dangling link: PROBE-FILE finds the link itself on SBCL
+                               (and (string= path "dangling.lisp") (search "exists; edit it instead" text)))
+                           text)))
+                   (ok (null (directory (merge-pathnames "**/*.*" (truename outside)))) "nothing lands outside"))
+              (cl-stack-pathlib:unlink directory-link :missing-ok t)
+              (cl-stack-pathlib:unlink file-link :missing-ok t)))))))
+
+(deftest issue-209-the-server-reads-as-sbcl
+  "The Lisp that hosts the server does not choose which #+ / #- branches the
+source tools read."
+  (let ((features (lisp-mcp:source-features '(:miser :miser-jit :common-lisp :arm64 :unix :asdf3))))
+    (ok (subsetp '(:sbcl :common-lisp :arm64 :unix :asdf3 :sb-thread) features) (format nil "~S" features))
+    (ng (intersection '(:miser :miser-jit) features) (format nil "~S" features)))
+  #+sbcl (ok (eq *features* (lisp-mcp:source-features *features*)) "SBCL reads with its own features"))
+
 (deftest static-references
   (with-project (root)
     (write-project-file root "src/demo.lisp" *demo*)

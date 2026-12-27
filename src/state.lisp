@@ -521,10 +521,24 @@ session root wins), else the read root that does, else NIL."
         root
         (find-if (lambda (r) (path-inside-p pathname r)) (state-read-roots state)))))
 
+(defun lands-inside-p (pathname bound)
+  "#208: true when PATHNAME, a file not made yet, would be made in BOUND: the
+true name of the nearest directory above it that exists is there, and it is no
+link (to a file that is not there)."
+  (let ((directory (loop for d = (uiop:pathname-directory-pathname pathname)
+                           then (uiop:pathname-parent-directory-pathname d)
+                         for true = (uiop:directory-exists-p d)
+                         when true return (truename true)
+                         when (uiop:pathname-equal d (uiop:pathname-parent-directory-pathname d)) return nil)))
+    (and directory
+         (path-inside-p directory bound)
+         (not (cl-stack-pathlib:symlink-p pathname)))))
+
 (defun resolve-project-path (path &key (state *state*) (must-exist t) (access :write))
   "Absolute pathname for PATH (relative to the root, or absolute inside it).
 Containment is checked before existence, and again on the truename so a
-symlink cannot point outside the root. #175: a path that is outside by its
+symlink cannot point outside the root; for a file not made yet, on the place
+it would land (LANDS-INSIDE-P). #175: a path that is outside by its
 spelling but inside once resolved (an absolute path through a symlink, such
 as macOS /var -> /private/var) is inside: the file's true name, or for a file
 not made yet its directory's. #172: with ACCESS :READ an absolute path inside
@@ -552,7 +566,8 @@ with the default :WRITE such a path signals PATH-IN-READ-ONLY-ROOT."
                (unless (path-inside-p true bound) (error 'path-outside-root :path path :root root-name))
                true)
               (must-exist (bad-argument "No such file: ~A" path))
-              (t full))))))
+              ((lands-inside-p full bound) full)
+              (t (error 'path-outside-root :path path :root root-name)))))))
 
 (defun relative-name (pathname &key (state *state*))
   (let ((root (namestring (state-root state)))
