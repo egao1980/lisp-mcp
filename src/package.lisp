@@ -4,7 +4,8 @@
                     (#:repl #:repl-protocol)
                     (#:mcp #:mcp-protocol)
                     (#:fs #:cl-stack-pathlib)
-                    (#:logic #:logic-protocol))
+                    (#:logic #:logic-protocol)
+                    (#:sql #:sql-protocol))
   (:export #:make-lisp-mcp-server
            #:lisp-mcp-state
            #:*state*

@@ -28,11 +28,14 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 
 **Code index (0.18.0, [#91](https://github.com/egao1980/lisp-mcp/issues/91)).** The server keeps a small summary of every project file: the symbol names it mentions, its package forms and its macro heads. A file is read again only when its write date or size changes, a directory listed again only when its write date does. An `edit` after a one-file change reads that file; indentation is learned again only when a macro or package form changed, from the macro files alone. `source-find-definitions` and `source-find-references` parse only the files that name the symbol, and `source-packages` answers from the kept package forms. A whole-root scan does not push the files edits work on out of the parsed-source cache. The summaries are capped at `*code-index-limit*` (160 MB estimated; a 7600-file workspace takes about 30 MB), least recently used first out. On that workspace: a warm `edit` 2–10 ms (was 10–175 ms), `source-find-definitions` 0.06 s warm and 7 s cold (was 17–20 s every call), `source-find-references` and `source-packages` 0.05 s warm (was 17 s).
 
-**Index on disk (0.29.0, [#93](https://github.com/egao1980/lisp-mcp/issues/93)).** Off by default. `--index-cache DIR` (else `LISP_MCP_INDEX_CACHE`; `make-lisp-mcp-server :index-cache DIR`) keeps the code index of each root in one file in DIR, so a restart does not read every file again.
-- Written before the tool that changed the index returns; read when a server's index is first needed.
-- First form `(:lisp-mcp-index :version V :lisp L :root R …)`: V the `lisp-mcp` system version, L the Lisp type and version (symbol hashes are SXHASH), R the root's namestring. A file whose header does not match, or that does not read, is ignored: no error, the project is read and the file written again.
-- An entry is trusted only when the file's write date and size match, under the same rules as in memory (`*racy-window*`).
-- Read with `*read-eval*` off; no code in the file runs.
+**Index on disk (0.29.0, [#93](https://github.com/egao1980/lisp-mcp/issues/93); SQLite since 0.37.0, [#217](https://github.com/egao1980/lisp-mcp/issues/217)).** Off by default. `--index-cache DIR` (else `LISP_MCP_INDEX_CACHE`; `make-lisp-mcp-server :index-cache DIR`) keeps the code index of each root in one SQLite database in DIR, so a restart does not read every file again.
+- One row per file. A call that changed the index writes the changed rows before it returns; before 0.37.0 it wrote the whole index. The index thread writes every 500 files, so a build that was cut short goes on from there.
+- A row is used only when it was made by the same lisp-mcp version, Lisp version (symbol hashes are SXHASH) and root, and when the file's write date and size match, under the same rules as in memory (`*racy-window*`).
+- A summary dropped from memory past `*code-index-limit*` comes back from its row; its file is not read again.
+- A damaged database is logged, removed and built again. No tool call fails for it.
+- The database is open only while it is used, and several servers may share one. SQLite comes with [cl-stack-sqlite](https://github.com/egao1980/cl-stack-sqlite) on every platform.
+- Files `index-*.sexp` in DIR are from older versions and can be deleted.
+- On a workspace of 8,900 files (SBCL): first build 8.7 s, restart 0.9 s (was 1.3 s), saving one changed file 2 ms (was 360 ms), 14 MB on disk (was 23 MB).
 
 **Calls at once (0.19.0, [#90](https://github.com/egao1980/lisp-mcp/issues/90)).** Over stdio each request runs on a thread of its own (mcp-backend-stdio 0.4.0), so a slow `repl-eval`, `repl-spawn` or `repl-run-tests` no longer holds `source-read` or another call: a `source-read` during a 5 s `repl-eval` answers in 0.06 s (was 4 s). `edit` calls run one at a time: two edits of one file both land, the second on what the first wrote; `compile=true` compiles after. Connection and channel names are picked under the state lock. Request and job threads print and read with the server's settings, not the standard ones a new thread starts with. An edit item with a key it does not take (`dry_run` inside an item, a typo) is refused with its index before anything is written ([#98](https://github.com/egao1980/lisp-mcp/issues/98)).
 
@@ -61,7 +64,7 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 - They read the file's own repository without the repositories and worktrees below it.
 - `source-find-*` and `source-packages` wait for the index up to three quarters of `*search-seconds*` (40, was 60), then answer from the files known so far. The `PARTIAL:` line says how far the index is.
 - `rename-symbol` over many files needs all of them: until the index has them, it is refused and nothing is written.
-- An index file (`--index-cache`) is read by the index thread too.
+- The index on disk (`--index-cache`) is read by the index thread too.
 - Scans leave out `node_modules`, `~/Library` on macOS, and each `--skip NAME-OR-PATH`. Their files can still be read and edited.
 - `*code-index-limit*` is 160 MB (was 64): a home directory with 18,000 Lisp files did not fit, so every search read files again. `*source-cache-limit*` is 4 MB of source (was 16), about 100 MB of heap.
 

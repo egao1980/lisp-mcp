@@ -27,7 +27,7 @@ environment fallbacks and --help."
          (cli-option "attach" :string "HOST:PORT of a running Slynk or Swank server to attach at startup")
          (cli-option "backend" :choice "Wire of --attach (default slynk)" :choices '("slynk" "swank"))
          (cli-option "log" :string "The server's notes and stray stderr go to FILE (#117)")
-         (cli-option "index-cache" :string "Keep each root's code index in a file in DIR, so a restart does not read every file again (#93)"
+         (cli-option "index-cache" :string "Keep each root's code index in an SQLite database in DIR, so a restart does not read every file again (#93)"
                                    :env "LISP_MCP_INDEX_CACHE")
          (cli-option "host" :string "HTTP host" :default "127.0.0.1")
          (cli-option "port" :integer "HTTP port" :default 7391)

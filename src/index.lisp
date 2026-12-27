@@ -101,15 +101,18 @@ Windows) the portable calls answer; a directory's date may then be NIL."
    (models :initform '() :accessor index-models
            :documentation "((scope generation . package-model) …), newest first.")
    (disk :initform '() :accessor index-disk
-         :documentation "#93: ((root-namestring . file) …), longest root first: where each root's
-summaries are kept (index-file.lisp). NIL: off.")
-   (dirty :initform '() :accessor index-dirty
-          :documentation "#93: root namestrings whose summaries changed since their file was written.")
+         :documentation "#93: ((root-namestring . file) …), longest root first: the database that keeps
+each root's summaries (index-db.lisp). NIL: off.")
+   (dirty :initform (make-hash-table :test #'equal) :reader index-dirty
+          :documentation "#93, #217: namestring → T for each summary changed since it was written.")
+   (evicted-p :initform nil :accessor index-evicted-p
+              :documentation "#217: true once a summary was left out of FILES for its size, not for its
+file: STORED-SUMMARY may have it.")
    (attached :initform nil :accessor index-attached
-             :documentation "#213: true once the index files were read, by the first index thread.")
+             :documentation "#213: true once the databases were read, by the first index thread.")
    (lock :initform (bt2:make-lock :name "lisp-mcp code index") :reader index-lock)
-   (save-lock :initform (bt2:make-lock :name "lisp-mcp code index file") :reader index-save-lock
-              :documentation "#93: one save of the index files at a time."))
+   (save-lock :initform (bt2:make-lock :name "lisp-mcp code index database") :reader index-save-lock
+              :documentation "#93: one use of the databases at a time. Taken before LOCK, never inside it."))
   (:documentation "#91: per-file summaries and directory listings, for every project under the root."))
 
 (defun state-index (&optional (state *state*))
@@ -119,10 +122,10 @@ summaries are kept (index-file.lisp). NIL: off.")
           (setf (cache-index cache) (make-instance 'code-index))))))
 
 (defun note-index-change (index key)
-  "#93: KEY's summary changed: its root's file is written at the next save.
-INDEX-LOCK is held; nothing when the index is not kept on disk."
-  (alexandria:when-let ((root (car (find-if (lambda (r) (eql 0 (search (car r) key))) (index-disk index)))))
-    (pushnew root (index-dirty index) :test #'string=)))
+  "#93: KEY's summary changed: its row is written at the next save. INDEX-LOCK
+is held; nothing when the index is not kept on disk."
+  (when (index-disk index)
+    (setf (gethash key (index-dirty index)) t)))
 
 ;;; Listings
 
@@ -323,8 +326,9 @@ in it is the same line and column in PARSED."
                  (* 12 (length package-text))
                  (loop for m in macros sum (* 4 (length m))))))))
 
-(defun install-summary (index key summary)
-  "Put SUMMARY for KEY; the generations change with what they cover."
+(defun install-summary (index key summary &key (changed t))
+  "Put SUMMARY for KEY; the generations change with what they cover. CHANGED
+NIL: it is the one on disk."
   (bt2:with-lock-held ((index-lock index))
     (let ((old (gethash key (index-files index))))
       (when old (decf (index-bytes index) (summary-bytes old)))
@@ -335,17 +339,19 @@ in it is the same line and column in PARSED."
       (setf (summary-tick summary) (incf (index-clock index))
             (gethash key (index-files index)) summary)
       (incf (index-bytes index) (summary-bytes summary))
-      (note-index-change index key))))
+      (when changed (note-index-change index key)))))
 
-(defun drop-summary-locked (index key)
-  "Remove KEY's summary; INDEX-LOCK is held."
+(defun drop-summary-locked (index key &key (changed t))
+  "Remove KEY's summary; INDEX-LOCK is held. CHANGED NIL: its row on disk stays."
   (let ((old (gethash key (index-files index))))
     (when old
       (decf (index-bytes index) (summary-bytes old))
       (when (summary-indent-key old) (incf (index-indent-generation index)))
       (when (summary-package-text old) (incf (index-package-generation index)))
       (remhash key (index-files index))
-      (note-index-change index key))))
+      (if changed
+          (note-index-change index key)
+          (setf (index-evicted-p index) t)))))
 
 (defun forget-summary (pathname &key (state *state*))
   "Make PATHNAME's summary stale (this server wrote the file)."
@@ -366,12 +372,21 @@ KEEP as for CACHED-SOURCE. READ NIL: NIL in place of reading the file."
         (bt2:with-lock-held ((index-lock index)) (drop-summary-locked index key))
         (forget-source pathname :state state)
         (return-from ensure-summary (make-file-summary :error "deleted")))
-      (bt2:with-lock-held ((index-lock index))
-        (let ((s (gethash key (index-files index))))
-          (when (and s (eql date (summary-date s)) (eql size (summary-size s))
-                     (stable-date-p date (summary-checked s)))
-            (setf (summary-tick s) (incf (index-clock index)))
-            (return-from ensure-summary s))))
+      (flet ((current-p (s)
+               (and s (eql date (summary-date s)) (eql size (summary-size s))
+                    (stable-date-p date (summary-checked s)))))
+        (let ((known (bt2:with-lock-held ((index-lock index))
+                       (let ((s (gethash key (index-files index))))
+                         (when (current-p s)
+                           (setf (summary-tick s) (incf (index-clock index)))
+                           (return-from ensure-summary s))
+                         s))))
+          ;; #217: one dropped for its size is on disk
+          (unless known
+            (let ((stored (stored-summary index key)))
+              (when (current-p stored)
+                (install-summary index key stored :changed nil)
+                (return-from ensure-summary stored))))))
       (when read
         (let ((fresh (handler-case (summarize-source (cached-source pathname :state state :keep keep) date size now)
                        (error (e)
@@ -394,16 +409,18 @@ KEEP as for CACHED-SOURCE. READ NIL: NIL in place of reading the file."
 
 (defun trim-index (index)
   "Drop the least recently used summaries and listings past *CODE-INDEX-LIMIT*,
-down to nine tenths of it."
+down to nine tenths of it. #217: a summary not written to disk yet stays."
   (bt2:with-lock-held ((index-lock index))
     (when (> (index-bytes index) *code-index-limit*)
       (let ((all '()))
-        (maphash (lambda (k s) (push (list (summary-tick s) :file k) all)) (index-files index))
+        (maphash (lambda (k s)
+                   (unless (gethash k (index-dirty index)) (push (list (summary-tick s) :file k) all)))
+                 (index-files index))
         (maphash (lambda (k l) (push (list (listing-tick l) :dir k) all)) (index-dirs index))
         (loop for (nil kind key) in (sort all #'< :key #'first)
               while (> (index-bytes index) (floor (* 9 *code-index-limit*) 10))
               do (if (eq kind :file)
-                     (drop-summary-locked index key)
+                     (drop-summary-locked index key :changed nil)
                      (let ((l (gethash key (index-dirs index))))
                        (decf (index-bytes index) (listing-bytes l))
                        (remhash key (index-dirs index)))))
@@ -488,7 +505,7 @@ INDEX-SCOPE's values once FINISHED. STOPPED: why it did not look at all files."
          (handler-case
              (multiple-value-bind (entries skipped left)
                  (progn
-                   (attach-index-files index state)
+                   (attach-index-db index state)
                    (index-scope (build-directory build)
                                 :state state :keep nil :nested (build-nested build)
                                 :gate (lambda ()
@@ -496,7 +513,9 @@ INDEX-SCOPE's values once FINISHED. STOPPED: why it did not look at all files."
                                             (unless (heap-headroom-p)
                                               (setf (build-stopped build) "the server's heap has little room"))))
                                 :report (lambda (done total)
-                                          (setf (build-done build) done (build-total build) total))))
+                                          (progn
+                                            (setf (build-done build) done (build-total build) total)
+                                            (save-index-batch index state)))))
                (setf (build-entries build) entries (build-skipped build) skipped (build-left build) left))
            (serious-condition (c)
              (setf (build-stopped build) (substitute #\Space #\Newline (princ-to-string c))
