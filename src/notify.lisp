@@ -143,16 +143,20 @@ looks)."
 (defvar *indentation-lock* (bt2:make-lock :name "lisp-mcp indentation")
   "#125: one rebuild of the indentation table at a time.")
 
-(defun prepare-indentation (sources &optional (scope (state-root *state*)))
+(defun prepare-indentation (sources &optional (scope (state-root *state*)) partial)
   "Indentation from the standard table, the image's hints and the &body
-macros of SOURCES, the files of SCOPE (a directory; #91: its macro files and
+macros of SOURCES, the files of SCOPE (a directory; #91: its macro heads and
 package forms); kept until a macro or package form changes or another SCOPE
 is asked for. #125: built in a table of its own, then put in place: calls on
-other threads keep reading a whole table."
+other threads keep reading a whole table. #213: PARTIAL, SOURCES are not all of
+SCOPE's: a table already learned from SCOPE stays, and the new one is not kept
+for a call that has them all."
   (let ((cache (state-cache)))
     (bt2:with-lock-held (*indentation-lock*)
-      (unless (indentation-current-p scope)
-        (let ((generation (index-indent-generation (state-index)))
+      (unless (if partial
+                  (equal (second (cache-indentation-generation cache)) (namestring scope))
+                  (indentation-current-p scope))
+        (let ((generation (if partial :partial (index-indent-generation (state-index))))
               (table (make-hash-table :test #'equal))
               (hints (reverse (state-image-indentation *state*))))
           (let ((src:*indentation* table))

@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.35.1"
+  :version "0.36.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"

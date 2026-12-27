@@ -60,7 +60,7 @@ whole root does not push out the files edits work on."
               (setf (fourth entry) (incf (cache-clock cache)))
               (return-from cached-source parsed)))))
       (let ((fresh (src:read-source-file pathname)))
-        (unless (eq *files-read* :off) (push key *files-read*))
+        (when *files-read* (push key (first *files-read*)))
         (when keep
           (bt2:with-lock-held ((cache-lock cache))
             (drop-entry-locked cache key)

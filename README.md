@@ -54,7 +54,14 @@ You can set the root with `--root` or `MCP_PROJECT_ROOT`. Every path is resolved
 
 **Heap guard (0.26.0, [#139](https://github.com/egao1980/lisp-mcp/issues/139)).** SBCL cannot recover when the heap runs out inside a GC, so a call that kept consing still ended the server and every session's images. After each GC that leaves the heap above `*heap-limit-fraction*` (0.5; 0.75 before 0.34.0) of the dynamic space, every running tool call is stopped with a tool error (`… stopped: the heap held N MB after a GC, over the M MB limit …`); unwinding frees what it held, and the next call runs. The log says when it fired. The limit is half the heap because the collector copies what is live: in a test at 0.75, eight concurrent searches ran out inside the next GC.
 
-**Searches of a large root (0.34.0, [#192](https://github.com/egao1980/lisp-mcp/issues/192)).** `source-find-references`, `source-find-definitions` and `source-packages` read one parsed file at a time; before, a search held every file that named the symbol, and a few at once exhausted the heap. A search stops after `*search-seconds*` (60), or when the heap has little room, and returns what it found, then a line `PARTIAL:` with the reason and the number of files not searched. Search a narrower root, or call again: files already indexed are not read again.
+**Searches of a large root (0.34.0, [#192](https://github.com/egao1980/lisp-mcp/issues/192)).** `source-find-references`, `source-find-definitions` and `source-packages` read one parsed file at a time; before, a search held every file that named the symbol, and a few at once exhausted the heap. A search stops after `*search-seconds*` (60; 40 since 0.36.0), or when the heap has little room, and returns what it found, then a line `PARTIAL:` with the reason and the number of files not searched. Search a narrower root, or call again: files already indexed are not read again.
+
+**One-file calls do not wait for the index (0.36.0, [#213](https://github.com/egao1980/lisp-mcp/issues/213)).** One thread per directory builds the code index; calls share it. Before, every call scanned the tree itself, and `source-outline`, pattern locators and `edit` hung until the scan was done.
+- `source-outline`, locators and `edit` wait at most `*project-seconds*` (0.4) for the `&body` macros of the other files. An `edit` without them says so in a `Note:` line; its code may be indented like a function call.
+- They read the file's own repository without the repositories and worktrees below it.
+- `source-find-*` and `source-packages` wait for the index up to three quarters of `*search-seconds*` (40, was 60), then answer from the files known so far. The `PARTIAL:` line says how far the index is.
+- `rename-symbol` over many files needs all of them: until the index has them, it is refused and nothing is written.
+- An index file (`--index-cache`) is read by the index thread too.
 
 Claude Code:
 

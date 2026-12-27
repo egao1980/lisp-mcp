@@ -13,23 +13,27 @@
 forms, directory listings). Past it the least recently used are dropped, and
 made again when asked for.")
 
-(defvar *files-read* :off
-  "#91, for tests: bound to a list, CACHED-SOURCE pushes onto it the namestring
-of every file it reads from disk.")
+(defvar *files-read* nil
+  "#91, for tests: bound to a list of one element, CACHED-SOURCE pushes onto
+that element the namestring of each file it reads (the index thread does, too).")
 
-(defvar *directories-listed* :off
-  "#91, for tests: bound to a list, the index pushes onto it the namestring of
-every directory it lists.")
+(defvar *directories-listed* nil
+  "#91, for tests: bound to a list of one element, the index pushes onto that
+element the namestring of each directory it lists.")
 
 (defvar *racy-window* 1
   "#91: seconds after a write in which a file or directory is looked at again
 whatever its date (a later write in that second keeps the date). Tests
 bind it negative to trust every date.")
 
-(defvar *search-seconds* 60
+(defvar *search-seconds* 40
   "#192: seconds one search of the whole root (source-find-*, source-packages)
-may read files. Past it the call answers with what it found and says that it
-is partial.")
+waits for the index and reads files; then it answers with what it has and says
+how many files are left. Under the 60 s after which MCP clients give up.")
+
+(defvar *project-seconds* 4/10
+  "#213: seconds a call on one file waits until the index knows the macros of
+the file's repository. The index goes on in its own thread after that.")
 
 (defun stable-date-p (date checked)
   "True when something with write DATE, looked at at CHECKED (universal time),
@@ -75,8 +79,9 @@ Windows) the portable calls answer; a directory's date may then be NIL."
   (tick 0))
 
 (defstruct (dir-listing (:conc-name listing-))
-  "#91: the Lisp files and subdirectories of one directory."
-  date checked (files '()) (subdirs '()) (bytes 0) (tick 0))
+  "#91: the Lisp files and subdirectories of one directory. REPOSITORY: it holds
+.git (#213)."
+  date checked (files '()) (subdirs '()) (repository nil) (bytes 0) (tick 0))
 
 (defclass code-index ()
   ((files :initform (make-hash-table :test #'equal) :reader index-files
@@ -90,6 +95,8 @@ Windows) the portable calls answer; a directory's date may then be NIL."
                       :documentation "Changes when an INDENT-KEY does, or a file with one comes or goes.")
    (package-generation :initform 0 :accessor index-package-generation
                        :documentation "Changes when a PACKAGE-TEXT does, or a file with one comes or goes.")
+   (builds :initform '() :accessor index-builds
+           :documentation "#213: the INDEX-BUILDs running now.")
    (models :initform '() :accessor index-models
            :documentation "((scope generation . package-model) …), newest first.")
    (disk :initform '() :accessor index-disk
@@ -97,6 +104,8 @@ Windows) the portable calls answer; a directory's date may then be NIL."
 summaries are kept (index-file.lisp). NIL: off.")
    (dirty :initform '() :accessor index-dirty
           :documentation "#93: root namestrings whose summaries changed since their file was written.")
+   (attached :initform nil :accessor index-attached
+             :documentation "#213: true once the index files were read, by the first index thread.")
    (lock :initform (bt2:make-lock :name "lisp-mcp code index") :reader index-lock)
    (save-lock :initform (bt2:make-lock :name "lisp-mcp code index file") :reader index-save-lock
               :documentation "#93: one save of the index files at a time."))
@@ -106,11 +115,7 @@ summaries are kept (index-file.lisp). NIL: off.")
   (let ((cache (state-cache state)))
     (bt2:with-lock-held ((cache-lock cache))
       (or (cache-index cache)
-          (setf (cache-index cache)
-                (let ((index (make-instance 'code-index)))
-                  ;; #93: summaries kept on disk, loaded before anyone asks the index
-                  (when (state-index-cache state) (attach-index-files index state))
-                  index))))))
+          (setf (cache-index cache) (make-instance 'code-index))))))
 
 (defun note-index-change (index key)
   "#93: KEY's summary changed: its root's file is written at the next save.
@@ -132,20 +137,22 @@ INDEX-LOCK is held; nothing when the index is not kept on disk."
                                                           :follow-symlinks nil)))))
 
 (defun list-directory (directory)
-  "→ (values files subdirectories) of DIRECTORY now: Lisp files, and the
-directories that are neither hidden nor symlinks, each sorted."
-  (unless (eq *directories-listed* :off) (push (namestring directory) *directories-listed*))
+  "→ (values files subdirectories repository-p) of DIRECTORY now: Lisp files, the
+directories that are neither hidden nor symlinks, each sorted, and whether it
+holds .git (a directory, or the file a worktree has)."
+  (when *directories-listed* (push (namestring directory) (first *directories-listed*)))
   (flet ((sorted (paths) (sort paths #'string< :key #'namestring)))
     (values (sorted (remove-if-not #'lisp-file-p (uiop:directory-files directory)))
             (sorted (remove-if (lambda (d) (or (hidden-directory-p d) (symlink-p d)))
-                               (uiop:subdirectories directory))))))
+                               (uiop:subdirectories directory)))
+            (and (probe-file (merge-pathnames ".git" directory)) t))))
 
 (defun listing-size (files subdirs)
   (+ 96 (loop for p in (append files subdirs) sum (+ 64 (* 4 (length (namestring p)))))))
 
 (defun index-listing (index directory now)
-  "→ (values files subdirectories) of DIRECTORY (a pathname), listed again only
-when its write date changed (every time when it has none)."
+  "→ (values files subdirectories repository-p) of DIRECTORY (a pathname), listed
+again only when its write date changed (every time when it has none)."
   (let ((key (namestring directory))
         (date (path-stat directory)))
     (bt2:with-lock-held ((index-lock index))
@@ -153,16 +160,18 @@ when its write date changed (every time when it has none)."
         (when entry
           (when (and date (eql date (listing-date entry)) (stable-date-p date (listing-checked entry)))
             (setf (listing-tick entry) (incf (index-clock index)))
-            (return-from index-listing (values (listing-files entry) (listing-subdirs entry))))
+            (return-from index-listing
+              (values (listing-files entry) (listing-subdirs entry) (listing-repository entry))))
           (decf (index-bytes index) (listing-bytes entry))
           (remhash key (index-dirs index)))))
     (cond ((and (null date) (not (uiop:directory-exists-p directory)))
-           (values '() '()))
+           (values '() '() nil))
           ((null date)
            (list-directory directory))
           (t
-           (multiple-value-bind (files subdirs) (list-directory directory)
+           (multiple-value-bind (files subdirs repository) (list-directory directory)
              (let ((entry (make-dir-listing :date date :checked now :files files :subdirs subdirs
+                                            :repository repository
                                             :bytes (listing-size files subdirs))))
                (bt2:with-lock-held ((index-lock index))
                  (let ((old (gethash key (index-dirs index))))
@@ -170,21 +179,31 @@ when its write date changed (every time when it has none)."
                  (setf (listing-tick entry) (incf (index-clock index))
                        (gethash key (index-dirs index)) entry)
                  (incf (index-bytes index) (listing-bytes entry))))
-             (values files subdirs))))))
+             (values files subdirs repository))))))
 
-(defun project-files (&key (state *state*) directory)
+(defun project-files (&key (state *state*) directory (nested t) (stop (constantly nil)))
   "Every .lisp / .asd file under DIRECTORY (default the root), sorted; hidden
 and symlinked directories skipped. #91: a directory is listed again only
-when its write date changed."
+when its write date changed. #213: NESTED NIL leaves out the repositories
+(directories with .git) below DIRECTORY. STOP, a function, is asked before each
+directory. Second value: true when these are all the files under DIRECTORY.
+Third: true when STOP ended the listing."
   (let ((index (state-index state))
         (now (get-universal-time))
+        (top (uiop:ensure-directory-pathname (or directory (state-root state))))
+        (all t)
+        (stopped nil)
         (out '()))
     (labels ((walk (dir)
-               (multiple-value-bind (files subdirs) (index-listing index dir now)
-                 (setf out (revappend files out))
-                 (mapc #'walk subdirs))))
-      (walk (uiop:ensure-directory-pathname (or directory (state-root state)))))
-    (sort out #'string< :key #'namestring)))
+               (if (funcall stop)
+                   (setf all nil stopped t)
+                   (multiple-value-bind (files subdirs repository) (index-listing index dir now)
+                     (cond ((or nested (not repository) (eq dir top))
+                            (setf out (revappend files out))
+                            (mapc #'walk subdirs))
+                           (t (setf all nil)))))))
+      (walk top))
+    (values (sort out #'string< :key #'namestring) all stopped)))
 
 (defun lisp-files-at-most-p (directory limit &key (state *state*))
   "#138: true when DIRECTORY holds at most LIMIT Lisp files (hidden and
@@ -320,9 +339,9 @@ in it is the same line and column in PARSED."
           (setf (summary-date s) nil)
           (note-index-change index (namestring pathname)))))))
 
-(defun ensure-summary (index pathname &key (state *state*) (keep t))
+(defun ensure-summary (index pathname &key (state *state*) (keep t) (read t))
   "PATHNAME's summary, made again (the file read) only when the file changed.
-KEEP as for CACHED-SOURCE."
+KEEP as for CACHED-SOURCE. READ NIL: NIL in place of reading the file."
   (let ((key (namestring pathname))
         (now (get-universal-time)))
     (multiple-value-bind (date size) (path-stat pathname)
@@ -336,13 +355,14 @@ KEEP as for CACHED-SOURCE."
                      (stable-date-p date (summary-checked s)))
             (setf (summary-tick s) (incf (index-clock index)))
             (return-from ensure-summary s))))
-      (let ((fresh (handler-case (summarize-source (cached-source pathname :state state :keep keep) date size now)
-                     (error (e)
-                       (forget-source pathname :state state)
-                       (make-file-summary :date date :size size :checked now :bytes 256
-                                          :error (substitute #\Space #\Newline (princ-to-string e)))))))
-        (install-summary index key fresh)
-        fresh))))
+      (when read
+        (let ((fresh (handler-case (summarize-source (cached-source pathname :state state :keep keep) date size now)
+                       (error (e)
+                         (forget-source pathname :state state)
+                         (make-file-summary :date date :size size :checked now :bytes 256
+                                            :error (substitute #\Space #\Newline (princ-to-string e)))))))
+          (install-summary index key fresh)
+          fresh)))))
 
 (defun prune-index (index directory files)
   "Drop the summaries under DIRECTORY of files not in FILES (deleted, moved)."
@@ -385,32 +405,138 @@ over, or the heap has little room). Once it stops a search it keeps doing so."
                             (format nil "the ~D s time limit of one search was reached" *search-seconds*))
                            ((not (heap-headroom-p)) "the server's heap has little room")))))))
 
-(defun index-scope (directory &key (state *state*) (progress-message "Indexing") (keep t)
-                                (gate (constantly nil)))
+(defun report-indexing (done total)
+  "Progress of the call being handled, about every 5 %."
+  (when (and (plusp done)
+             (or (= done total) (zerop (mod done (max 1 (floor total 20))))))
+    (progress done total "Indexing ~D/~D" done total)))
+
+(defun index-scope (directory &key (state *state*) (keep t) (gate (constantly nil)) (nested t) (read t)
+                                (report #'report-indexing))
   "#91: the summaries of the Lisp files under DIRECTORY, a file read only when
 it changed. → (values ((pathname . summary) …) skipped left), SKIPPED as
 PROJECT-SOURCES gives it. KEEP NIL (a scan of the root) leaves the files it
 reads out of the parsed-source cache. #192: GATE (MAKE-SEARCH-GATE) can stop
 the scan; LEFT counts the files it did not look at. What was indexed stays, so
-the next scan goes on from there."
-  (let* ((index (state-index state))
-         (files (project-files :state state :directory directory))
-         (skipped '())
-         (left 0))
-    (prune-index index directory files)
-    (prune-cache directory (mapcar #'namestring files) :state state)
-    (let ((entries (call-with-progress
-                    files progress-message
-                    (lambda (file)
-                      (if (funcall gate)
-                          (progn (incf left) nil)
-                          (let ((summary (ensure-summary index file :state state :keep keep)))
-                            (if (summary-error summary)
-                                (progn (push (cons (relative-name file :state state) (summary-error summary)) skipped)
-                                  nil)
-                                (cons file summary))))))))
+the next scan goes on from there. #213: READ NIL reads no file: LEFT counts the
+ones that need it. NESTED as for PROJECT-FILES. REPORT is called with the
+number of files looked at and of all of them."
+  (multiple-value-bind (files all stopped) (project-files :state state :directory directory :nested nested :stop gate)
+    (let ((index (state-index state))
+          (total (length files))
+          (entries '())
+          (skipped '())
+          (left 0))
+      (when all
+        (prune-index index directory files)
+        (prune-cache directory (mapcar #'namestring files) :state state))
+      (funcall report 0 total)
+      (loop for file in files
+            for i from 1
+            for summary = (and (not (funcall gate))
+                               (ensure-summary index file :state state :keep keep :read read))
+            do (cond ((null summary) (incf left))
+                     ((summary-error summary)
+                      (push (cons (relative-name file :state state) (summary-error summary)) skipped))
+                     (t (push (cons file summary) entries)))
+               (funcall report i total))
       (trim-index index)
-      (values (remove nil entries) (nreverse skipped) left))))
+      ;; the files a stopped listing did not see count as one
+      (values (nreverse entries) (nreverse skipped) (if stopped (1+ left) left)))))
+
+;;; #213: the index is built in a thread of its own, one for each directory
+;;; asked for. A call waits for it as long as it can afford and then goes on
+;;; with what is known; calls at once share one build.
+
+(defparameter *index-thread-specials*
+  '(*files-read* *directories-listed* *racy-window* *source-cache-limit* *code-index-limit* *project-heap-fraction*)
+  "Variables an index thread takes over from the call that starts it.")
+
+(defstruct (index-build (:conc-name build-))
+  "#213: one pass of an index thread over DIRECTORY (NESTED as for
+PROJECT-FILES). DONE of TOTAL files so far; ENTRIES, SKIPPED and LEFT are
+INDEX-SCOPE's values once FINISHED. STOPPED: why it did not look at all files."
+  directory nested (done 0) (total 0) (entries '()) (skipped '()) (left 0) (stopped nil) (finished nil))
+
+(defun build-note (build)
+  "How far BUILD, still running, is."
+  (if (plusp (build-total build))
+      (format nil "the code index is being built, ~D of ~D files so far" (build-done build) (build-total build))
+      "the code index is being built, still listing the files"))
+
+(defun run-index-build (build state)
+  "The index thread: one pass over BUILD's directory, its results put in BUILD."
+  (let ((index (state-index state)))
+    (unwind-protect
+         (handler-case
+             (multiple-value-bind (entries skipped left)
+                 (progn
+                   (attach-index-files index state)
+                   (index-scope (build-directory build)
+                                :state state :keep nil :nested (build-nested build)
+                                :gate (lambda ()
+                                        (or (build-stopped build)
+                                            (unless (heap-headroom-p)
+                                              (setf (build-stopped build) "the server's heap has little room"))))
+                                :report (lambda (done total)
+                                          (setf (build-done build) done (build-total build) total))))
+               (setf (build-entries build) entries (build-skipped build) skipped (build-left build) left))
+           (serious-condition (c)
+             (setf (build-stopped build) (substitute #\Space #\Newline (princ-to-string c))
+                   (build-left build) (max 1 (- (build-total build) (build-done build))))
+             (server-log "lisp-mcp: indexing ~A stopped: ~A" (build-directory build) (build-stopped build))))
+      (bt2:with-lock-held ((index-lock index))
+        (setf (index-builds index) (remove build (index-builds index))))
+      (setf (build-finished build) t))
+    (save-index state)))
+
+(defun start-index-build (directory nested state)
+  "#213: the running build of DIRECTORY, or a new one. Second value: true for a new one."
+  (let ((index (state-index state)))
+    (bt2:with-lock-held ((index-lock index))
+      (let ((running (find-if (lambda (b) (and (equal (build-directory b) directory) (eq (build-nested b) nested)))
+                              (index-builds index))))
+        (if running
+            (values running nil)
+            (let* ((build (make-index-build :directory directory :nested nested))
+                   (specials (remove-if-not #'boundp *index-thread-specials*))
+                   (values (mapcar #'symbol-value specials)))
+              ;; the thread needs the lock to take BUILD off the list again
+              (bt2:make-thread (lambda () (progv specials values (run-index-build build state)))
+                               :name "lisp-mcp index")
+              (push build (index-builds index))
+              (values build t)))))))
+
+(defun await-index (directory seconds &key (state *state*) (nested t))
+  "#213: the INDEX-BUILD of a whole pass over DIRECTORY that began after this
+call, or NIL and the running one when there is none within SECONDS. A pass over
+an unchanged tree only looks at write dates. Reports its progress as the
+call's own, about every 5 %."
+  (let ((end (+ (get-internal-real-time) (round (* seconds internal-time-units-per-second)))))
+    (loop
+      (multiple-value-bind (build started) (start-index-build directory nested state)
+        (let ((reported 0))
+          (flet ((report ()
+                   (let* ((done (build-done build))
+                          (total (build-total build))
+                          (step (max 1 (floor total 20))))
+                     (loop while (or (<= (+ reported step) done) (< reported done total))
+                           do (setf reported (min done (+ reported step)))
+                              (progress reported total "Indexing ~D/~D" reported total))
+                     (when (< reported done)
+                       (setf reported done)
+                       (progress done total "Indexing ~D/~D" done total)))))
+            (loop until (build-finished build)
+                  do (when (>= (get-internal-real-time) end)
+                       (return-from await-index (values nil build)))
+                     (sleep 0.002)
+                     (report))
+            (report)))
+        (when started (return build))))))
+
+(defun wait-for-index-builds (state)
+  "Return when no index build of STATE is running."
+  (loop while (index-builds (state-index state)) do (sleep 0.005)))
 
 ;;; Queries
 
@@ -429,6 +555,18 @@ the next scan goes on from there."
   (or (summary-package-source summary)
       (setf (summary-package-source summary)
             (src:read-source (summary-package-text summary) :path (namestring pathname)))))
+
+(defun macro-source (pathname summary)
+  "#213: the heads of SUMMARY's &body macros read, after the file's in-package
+form: all that learning indentation needs, without reading PATHNAME again. NIL
+when there are none; the whole file when it changes package between macros."
+  (destructuring-bind (packages package-text macros) (summary-indent-key summary)
+    (declare (ignore package-text))
+    (let ((bodies (remove-if-not (lambda (head) (search "&BODY" head :test #'char-equal)) macros)))
+      (cond ((null bodies) nil)
+            ((rest packages) (cached-source pathname))
+            (t (src:read-source (format nil "~@[(in-package ~S)~%~]~{(defmacro ~A)~%~}" (first packages) bodies)
+                                :path (namestring pathname)))))))
 
 (defun scope-package-model (entries scope &key (state *state*) (keep t))
   "Package model of the package forms in ENTRIES (INDEX-SCOPE of SCOPE),
@@ -474,13 +612,10 @@ time (it takes about 25 times its size), and GATE can stop the search."
     (values (nreverse skipped) left)))
 
 (defun indentation-sources (entries)
-  "What learning indentation reads of ENTRIES: the macro files, and the
-package forms of the others. #137: macro files past the read budget
-(MAKE-READ-BUDGET) are left out, so a huge root cannot exhaust the heap."
-  (let ((budget (make-read-budget)))
-    (loop for (path . s) in entries
-          when (summary-macro-p s)
-            append (and (funcall budget path)
-                        (handler-case (list (cached-source path)) (error () '())))
-          else when (summary-package-text s)
-                 collect (package-source path s))))
+  "What learning indentation reads of ENTRIES: the package forms, and the heads
+of the &body macros."
+  (loop for (path . s) in entries
+        when (summary-package-text s) collect (package-source path s)
+        when (summary-macro-p s)
+          append (handler-case (let ((source (macro-source path s))) (and source (list source)))
+                   (error () '()))))

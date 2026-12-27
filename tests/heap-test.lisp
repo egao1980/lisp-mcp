@@ -35,12 +35,12 @@
     (write-project-file root "probe.lisp" *issue-137-file*)
     (write-plain-files root 40)
     (let* ((lisp-mcp::*project-read-limit* 600)
-           (lisp-mcp::*files-read* '())
-           (out (call "source-check" "path" "probe.lisp")))
+           (lisp-mcp::*files-read* (list '()))
+           (out (call "source-check" "path" "probe.lisp"))
+           (read (first lisp-mcp::*files-read*)))
       (ok (search "note opaque-syntax" out) "the file itself is still checked")
       (ok (search "project read limit" out) out)
-      (ok (< (length lisp-mcp::*files-read*) 20)
-          (format nil "read ~D files of 41" (length lisp-mcp::*files-read*))))))
+      (ok (< (length read) 20) (format nil "read ~D files of 41" (length read))))))
 
 (deftest project-scan-stops-when-heap-is-full
   (with-project (root)
@@ -51,20 +51,20 @@
       (ok (search "note opaque-syntax" out))
       (ok (search "heap is nearly full" out) out))))
 
-(deftest edits-learn-indentation-within-the-budget
+(deftest edits-learn-indentation-from-the-index
   ;; the 0.22.0 crash: an edit learning &body macros parsed every macro file
-  ;; of the root at once (INDENTATION-SOURCES)
+  ;; of the root at once (INDENTATION-SOURCES). #213: the index keeps the heads
   (with-project (root)
     (write-project-file root "probe.lisp" *issue-137-file*)
     (write-plain-files root 40)
-    (let ((lisp-mcp::*project-read-limit* 600))
-      (edit "op" "replace" "path" "probe.lisp" "locator" "(defun after ___)" "code" "(defun after (y) (* 3 y))")
-      (ok (search "(* 3 y)" (file-text root "probe.lisp")))
-      (ok (search "#w(module (func $f (result i32) (i32.const 0x1)))" (file-text root "probe.lisp")))
-      (let* ((lisp-mcp::*state* (lisp-mcp::server-state *server*))
-             (macro-files (lisp-mcp::indentation-sources (lisp-mcp::index-scope root))))
-        (ok (< (length macro-files) 20)
-            (format nil "parsed ~D macro files of 40" (length macro-files)))))))
+    (edit "op" "replace" "path" "probe.lisp" "locator" "(defun after ___)" "code" "(defun after (y) (* 3 y))")
+    (ok (search "(* 3 y)" (file-text root "probe.lisp")))
+    (ok (search "#w(module (func $f (result i32) (i32.const 0x1)))" (file-text root "probe.lisp")))
+    (let* ((lisp-mcp::*state* (lisp-mcp::server-state *server*))
+           (entries (lisp-mcp::index-scope root))
+           (lisp-mcp::*files-read* (list '())))
+      (ok (plusp (length (lisp-mcp::indentation-sources entries))))
+      (ok (null (first lisp-mcp::*files-read*)) "learning reads no file"))))
 
 (deftest heap-guard-stops-a-consing-call
   ;; #139: a call that keeps consing is stopped with a tool error before the
@@ -186,9 +186,10 @@
     (write-project-file root "loose/probe.lisp" *issue-137-file*)
     (write-plain-files root 40)
     (let* ((lisp-mcp::*no-repository-file-limit* 5)
-           (lisp-mcp::*files-read* '())
-           (out (call "source-check" "path" "loose/probe.lisp")))
+           (lisp-mcp::*files-read* (list '()))
+           (out (call "source-check" "path" "loose/probe.lisp"))
+           (read (first lisp-mcp::*files-read*)))
       (ok (search "note opaque-syntax" out) out)
       (ok (not (search "skipped" out)) "nothing to skip in its own directory")
-      (ok (notany (lambda (f) (search "/other/" (namestring f))) lisp-mcp::*files-read*)
-          (format nil "read ~{~A~^, ~}" lisp-mcp::*files-read*)))))
+      (ok (notany (lambda (f) (search "/other/" (namestring f))) read)
+          (format nil "read ~{~A~^, ~}" read)))))
