@@ -46,4 +46,4 @@
            #:arg #:arg-string #:arg-int #:arg-bool #:bad-argument #:lisp-mcp-error
            ;; source and debugger text
            #:read-project-file #:locate-in #:render-debugger
-           #:*verbose* #:*terse-frames*))
+           #:*verbose* #:*terse-frames* #:source-features))

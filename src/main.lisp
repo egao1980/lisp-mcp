@@ -145,6 +145,8 @@ the old names). Each endpoint has its own sessions and images."
            (format t "lisp-mcp ~A~%" *version*)
            (finish-output)
            (return-from main nil)))
+    (let ((features (source-features)))
+      (unless (eq features *features*) (setf src:*source-features* features)))
     (open-server-log (getf opts :log))
     (when (getf opts :log) (log-unhandled-conditions))
     (let* ((root (cli-roots opts))

@@ -33,6 +33,15 @@ the least recently used files are dropped (and read again when asked for).")
         (or (state-source-cache state)
             (setf (state-source-cache state) (make-instance 'source-cache))))))
 
+(defun source-features (&optional (features *features*))
+  "#209: the features the source tools read #+ and #- with: SBCL's, the Lisp
+REPL-SPAWN starts by default, whichever Lisp hosts the server. On SBCL
+FEATURES itself."
+  (if (member :sbcl features)
+      features
+      (union '(:sbcl :sb-thread :sb-unicode :sb-package-locks)
+             (remove-if (lambda (f) (uiop:string-prefix-p "MISER" (string f))) features))))
+
 (defun cached-source (pathname &key (state *state*) (keep t))
   "Parsed source of PATHNAME, re-read only when the file changed. #91: its
 write date and size come from one stat, and a file read in the second it
