@@ -193,6 +193,9 @@ the old names). Each endpoint has its own sessions and images."
             (wait-for-http-server *http-server*))
           (progn
             (mcp-backend-stdio:use-stdio-mcp-backend)
+            ;; #207: a stdio client's console gets nothing; the log goes to --log or nowhere
+            (unless *server-log*
+              (log-protocol:configure :stream (make-broadcast-stream)))
             ;; #90: each request on its own thread (mcp-backend-stdio 0.4.0), so a slow
             ;; repl call does not hold source-read; the tools read these specials there
             (mcp:mcp-serve server :bindings *serving-specials*))))))

@@ -4,7 +4,7 @@
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.5.3")
+               (:version "lisp-source-protocol" "0.5.4")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                ;; 0.15.0 (#201): :readtable of repl-compile-string
                (:version "repl-protocol" "0.15.0")
@@ -28,6 +28,8 @@
                ;; 0.25.0 (#148): the ui tools print key paths as JSON arrays. Already
                ;; loaded through mcp-protocol; named here because tools-ui calls it
                (:version "json-protocol" "0.2.0")
+               ;; 0.4.1: whole lines in the server log (#207)
+               (:version "log-protocol" "0.4.1")
                ;; #157: the command line (typed options, env fallbacks, --help)
                (:version "cli-protocol" "0.3.0")
                (:version "cli-backend-clingon" "0.3.0"))
