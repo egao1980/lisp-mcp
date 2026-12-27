@@ -89,7 +89,7 @@ One long-lived process over `--transport http` on loopback serves both tool sets
 
 ```sh
 lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/state/lisp-mcp/token \
-         --log ~/.local/state/lisp-mcp/server.log [--orphan-timeout SECONDS] [--no-token]
+         --log ~/.local/state/lisp-mcp/server.log [--orphan-timeout SECONDS] [--save-idle SECONDS [--image-dir DIR]] [--no-token]
 # endpoints: POST http://127.0.0.1:7391/mcp (all), /code, /image   health: GET /health → "lisp-mcp 0.22.0"
 ```
 
@@ -97,6 +97,11 @@ lisp-mcp --transport http --port 7391 --root ~/Projects --token-file ~/.local/st
 - **Sessions own images.** The owner is the MCP session (`Mcp-Session-Id`). Each session has its own connections, default connection, channels and tool visibility, so two sessions can each spawn `img` and never see or disturb the other's. Clients that send no session id share one default space (as stdio does).
 - **Other sessions' images.** `repl-list` shows them after the session's own: name, session label (`s3`; never the session id, which is that session's credential), `live` or `ended`, idle time. They are not addressed by name. `repl-connect {"adopt": "NAME"}` takes one over (`name` renames it; `LABEL/NAME`, e.g. `s3/img`, picks the session when two have that name); then it is the caller's, to use or `repl-disconnect`.
 - **When a session ends** (DELETE, or idle past the transport's session timeout, 3600 s) its images are kept and listed as `ended`: a reconnecting client adopts them. `--orphan-timeout SECONDS` stops the images of an ended session nobody adopted within that time. Default: keep. The server looks once a minute by itself; before 0.37.1 it looked only during a request, so images stayed when every client had left ([#219](https://github.com/egao1980/lisp-mcp/issues/219)). An image with a running job is left to finish it, for a day at most.
+- **Idle images go to disk (0.38.0, [#220](https://github.com/egao1980/lisp-mcp/issues/220)).** With `--save-idle SECONDS` an SBCL or CCL image that no call has used for that long is written to a file (`--image-dir DIR`, mode 0700; default: a directory in the temporary one) and its process ends. The connection keeps its name; `repl-list` says `on disk (106 MB), idle 2 h`. The next call on it starts it again (0.45 s for an image with lisp-mcp and its HTTP server loaded) and its answer says so.
+  - Kept: definitions, variables, packages, foreign libraries. Gone: threads, open files, sockets, channels, inspectors.
+  - Stays in memory: an image with a running job, in the debugger, with threads of its own (a web server), attached with `repl-connect`, on another Lisp or on Windows. The log says why.
+  - A restarted server lists the images it finds in the directory; `repl-connect {"adopt": "NAME"}` takes one.
+  - `repl-disconnect` deletes the file. The file of an ended session is deleted after 7 days, or earlier, oldest first, when the directory holds more than 10 GB. `--orphan-timeout` does not touch images on disk.
 - **Root per session.** `--root` bounds the server. A request may narrow it with the header `Lisp-Mcp-Root: <absolute dir>` (an existing directory inside `--root`, else 403). Relative paths, containment checks, edits and spawn directories then use that root.
 - **Several roots ([#127](https://github.com/egao1980/lisp-mcp/issues/127)).** `--root` may be given more than once: each is a bound, and the first is the default root (what tools resolve against when a request names no `Lisp-Mcp-Root`). A `Lisp-Mcp-Root` inside any of them is accepted; outside all of them, 403. `make-lisp-mcp-server :root` takes a directory or a list of directories (the first is the default). One `--root`, or none (the current directory), behaves as before. For Windows, where projects live on other drives than the home directory.
 - **Read-only roots (0.30.0, [#172](https://github.com/egao1980/lisp-mcp/issues/172)).** `--read-root DIR` may be repeated (`make-lisp-mcp-server :read-roots (list dir …)`). There are none by default.

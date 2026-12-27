@@ -308,8 +308,15 @@ they get log messages: a client that did not ask prints them in its console.")
   (name "" :type string)
   connection
   (language nil)                        ; asked once (CONNECTION-LANGUAGE)
-  (traced '())                           ; :trace entries since its last result, newest first
-  (dead nil))                           ; why the image ended it, or NIL while it lives
+  (traced '())                          ; :trace entries since its last result, newest first
+  (dead nil)                            ; why the image ended it, or NIL while it lives
+  ;; #220 (idle.lisp): (backend-name . directory) of an image repl-spawn started
+  (origin nil)
+  (last-used (get-universal-time))
+  (saved nil)                           ; NIL, :SAVING, or its SAVED-IMAGE
+  (retry-at 0)                          ; not saved before this time
+  (note nil)                            ; told with the next result
+  (image-lock (bt2:make-lock :name "lisp-mcp image") :read-only t))                           ; why the image ended it, or NIL while it lives
 
 ;; #153: the accessors lisp-mcp exports
 (setf (documentation 'entry-name 'function) "The name the entry's connection is registered under."
@@ -621,15 +628,16 @@ root with .git, else with an .asd, else its own: never the session root."
 
 ;;; Connections
 
-(defun add-connection (name conn &key (state *state*) (prefix "connection"))
+(defun add-connection (name conn &key (state *state*) (prefix "connection") origin)
   "Register CONN as NAME (now the default) and route its events to the client.
 NAME NIL: a fresh PREFIX-N name, picked under the same lock as the
 registration, so two spawns at once (#90, concurrent tool calls) get two names.
 Its capabilities and language become visibility facts (NOTE-CONNECTION).
-→ CONN, and the name."
+ORIGIN (#220): (backend-name . directory) of an image that may be saved when
+it is idle. → CONN, and the name."
   (let ((name (bt2:with-lock-held ((state-lock state))
                 (let ((name (or name (fresh-connection-name-locked prefix state))))
-                  (setf (gethash name (state-entries state)) (make-connection-entry :name name :connection conn)
+                  (setf (gethash name (state-entries state)) (make-connection-entry :name name :connection conn :origin origin)
                         (state-default-connection state) name)
                   name))))
     (watch-connection name conn)
@@ -727,19 +735,30 @@ here and the label of the session it came from."
            (conn (entry-connection entry)))
       (let ((*space* from-space)) (note-connection name nil :state state))
       (let ((*space* mine))
-        (watch-connection target conn)
-        (unless (entry-dead entry)
-          (note-connection target conn :state state)))
+        ;; #220: one on disk is started, and watched, by the next call on it
+        (unless (entry-saved entry)
+          (watch-connection target conn)
+          (unless (entry-dead entry)
+            (note-connection target conn :state state))))
       (values conn target (space-label from-space)))))
 
+(defun note-entry-used (entry state)
+  "#220: ENTRY's image was used now."
+  (bt2:with-lock-held ((state-lock state))
+    (setf (entry-last-used entry) (get-universal-time))))
+
 (defun find-connection (&optional name (state *state*))
-  "Connection NAME, or the default one, of the current session space."
-  (multiple-value-bind (conn name)
+  "Connection NAME, or the default one, of the current session space. #220: an
+idle image that is on disk is started again first."
+  (multiple-value-bind (entry saved name)
       (bt2:with-lock-held ((state-lock state))
-        (let ((name (or name (state-default-connection state))))
-          (values (and name (alexandria:when-let ((entry (gethash name (state-entries state))))
-                              (entry-connection entry))) name)))
-    (cond (conn)
+        (let* ((name (or name (state-default-connection state)))
+               (entry (and name (gethash name (state-entries state)))))
+          ;; under one lock with the look at SAVED: the sweeper cannot claim it after this
+          (when entry (setf (entry-last-used entry) (get-universal-time)))
+          (values entry (and entry (entry-saved entry)) name)))
+    (cond (saved (resume-image entry state))
+          (entry (entry-connection entry))
           ((null name) (error 'no-connection))
           (t (error 'unknown-connection :name name
                                         :elsewhere (sessions-with-connection name :state state))))))
@@ -814,8 +833,12 @@ registered connection."
 
 (defun find-channel (name &key (state *state*))
   (bt2:with-lock-held ((state-lock state))
-    (or (gethash name (state-channels state))
-        (bad-argument "No channel named ~S; use repl-channel-open" name))))
+    (let ((channel (or (gethash name (state-channels state))
+                       (bad-argument "No channel named ~S; use repl-channel-open" name))))
+      ;; #220: a call on a channel uses its image too
+      (alexandria:when-let ((entry (connection-entry-of (repl:repl-channel-connection channel) state)))
+        (setf (entry-last-used entry) (get-universal-time)))
+      channel)))
 
 (defun add-channel (name channel &key (state *state*))
   "Register CHANNEL as NAME, or with NAME NIL as a fresh channel-N name picked

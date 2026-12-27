@@ -32,10 +32,17 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
     ((:edit :repl :debug :inspect) "verbose=true gives full detail"))
   "Arguments that carry no description, explained once: (groups text).")
 
-(defun server-instructions (&key (state *state*) orphan-timeout)
+(defun duration-text (seconds)
+  "SECONDS in words: 90 seconds, 30 minutes, 1 hour."
+  (loop for (unit . name) in '((86400 . "day") (3600 . "hour") (60 . "minute") (1 . "second"))
+        when (and (>= seconds unit) (zerop (mod seconds unit)))
+          return (format nil "~D ~A~:*~:*~P" (floor seconds unit) name)
+        finally (return (format nil "~D seconds" seconds))))
+
+(defun server-instructions (&key (state *state*) orphan-timeout save-idle)
   "Instructions for the groups STATE offers: their parts and their resources.
-ORPHAN-TIMEOUT (#219): the seconds SERVE-HTTP was given, told to a client that
-may spawn images."
+ORPHAN-TIMEOUT (#219) and SAVE-IDLE (#220): the seconds SERVE-HTTP was given,
+told to a client that may spawn images."
   (let* ((groups (state-tool-groups state))
          (image (image-tools-p :state state))
          (keys (append groups
@@ -49,10 +56,12 @@ may spawn images."
                  (with-output-to-string (s)
                    (loop for (key text) in *instruction-parts*
                          when (member key keys) do (write-string text s))
+                   (when (and image save-idle)
+                     (format s "~%IDLE IMAGES: an SBCL or CCL image that no call has used for ~A is written to disk; the next call on it starts it again with its definitions and variables, and says so. Threads, open files and sockets are gone then. One with a running job, threads of its own or an open debugger stays in memory."
+                             (duration-text save-idle)))
                    (when (and image orphan-timeout)
-                     (multiple-value-bind (hours rest) (floor orphan-timeout 3600)
-                       (format s "~%IMAGES DO NOT LAST: ~:[~D seconds~*~;~*~D hour~:P~] after the last call of a session that has ended, its images are stopped (one with a running job may finish it). Keep what matters in files, not only in the image."
-                               (and (zerop rest) (plusp hours)) orphan-timeout hours)))
+                     (format s "~%IMAGES DO NOT LAST: ~A after the last call of a session that has ended, its images are stopped (one with a running job may finish it~:[~;; one on disk is kept ~A~]). Keep what matters in files, not only in the image."
+                             (duration-text orphan-timeout) save-idle (duration-text *saved-image-seconds*)))
                    (let ((notes (loop for (on text) in *argument-notes*
                                       when (intersection on groups) collect text)))
                      (when notes
@@ -134,10 +143,12 @@ DEFINE-RESOURCE-TEMPLATE, by group)."
   "TOOL's handler as a server calls it: a job when it has a job timeout,
 its result bounded unless it is unbounded (#154: both from TOOL's slots).
 WRAP takes the (job) handler and returns the one to bound. #93: INNER takes
-TOOL's own handler and returns the one to run (inside the job)."
+TOOL's own handler and returns the one to run (inside the job). #220: the text
+starts with what is to be said of images started again for the call."
   (let* ((name (tool-def-name tool))
          (handler (funcall inner (tool-def-handler tool))))
-    (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler)))))
+    (noting-handler
+     (bounded-handler name (funcall wrap (if (tool-def-job-timeout tool) (job-handler name handler) handler))))))
 
 (defun content-handler (handler)
   "HANDLER as mcp-protocol calls it (#151): its text, or a result whose content

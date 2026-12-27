@@ -201,9 +201,12 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                   '("command" "string" "Command prefix (default: ros +Q run --; in a cl-repo project under cl-repo run --); python, node, powershell: the interpreter")
                   '("program" "string" "shell: bash (default), zsh, sh, a path")
                   '("directory" "string" "Subdirectory of the root to start in"))
-  (let ((c (spawn-session args)))
+  (let ((c (spawn-session args))
+        (backend (arg-string args "backend" *default-backend*)))
     (multiple-value-bind (c name)
-        (add-connection (arg-string args "name") c :prefix (arg-string args "backend" *default-backend*))
+        (add-connection (arg-string args "name") c :prefix backend
+                                                   :origin (and (eq (fourth (backend-entry backend)) :image)
+                                                                (cons backend (spawn-directory (arg-string args "directory")))))
       (render-connection name c))))
 
 (define-tool "repl-connect"
@@ -224,7 +227,8 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
         (multiple-value-bind (c name label)
             (adopt-connection adopt :from (and slash (subseq spec 0 slash)) :new-name (arg-string args "name"))
           (format nil "Adopted ~A from session ~A~@[ as ~A~]~%~A"
-                  adopt label (and (string/= name adopt) name) (render-connection name c))))
+                  adopt label (and (string/= name adopt) name)
+                  (render-connection name (if (saved-entry name) (find-connection name) c)))))
       (let* ((backend-name (arg-string args "backend" *default-backend*))
              (port (arg-int args "port"))
              (token (arg-string args "token"))
@@ -262,8 +266,9 @@ runtime's interpreter (`command`: program and leading arguments; for a shell
                              (alexandria:if-let ((dead (connection-dead-reason name)))
                                ;; #66: the image ended it; kept until repl-disconnect
                                (format nil "~A: DEAD: ~A. Its tools are hidden; repl-disconnect removes it.~%" name dead)
-                               (if (repl:repl-connected-p c) (render-connection name c)
-                                   (format nil "~A: closed~%" name)))))))
+                               (cond ((saved-text name))
+                                     ((and c (repl:repl-connected-p c)) (render-connection name c))
+                                     (t (format nil "~A: closed~%" name))))))))
       ;; #118: other sessions' images: listed, not addressed by name
       (alexandria:when-let ((others (other-session-images)))
         (format s "Other sessions (repl-connect adopt=NAME takes one over):~%")
@@ -299,16 +304,19 @@ attached image keeps running. → CONN"
     (args :description "Close a connection; kill=true also stops a spawned image." :kind :write :group :repl)
     (input-schema +connection+ '("kill" "boolean" "Default true"))
   (let* ((name (or (arg-string args "connection") (state-default-connection *state*)))
-         (c (find-connection name))
-         (kill (arg-bool args "kill" t))
-         ;; #168: an attached image (repl-connect) has no process here, so a kill
-         ;; stops nothing; say so, with the pid to stop it by
-         (attached (and kill (null (repl:connection-process c))))
-         (pid (and attached (connection-pid c))))
-    (disconnect-connection c :kill kill)
-    (remove-connection name)
-    (format nil "Disconnected ~A~%~:[~;It was attached (repl-connect), not spawned: nothing was killed, the image keeps running (pid ~A).~%~]"
-            name attached (or pid "unknown"))))
+         (saved (and name (saved-entry name))))
+    (if (and saved (discard-saved-entry saved *state*))
+        (format nil "Disconnected ~A~%It was idle and on disk; the saved image is deleted.~%" name)
+        (let* ((c (find-connection name))
+               (kill (arg-bool args "kill" t))
+               ;; #168: an attached image (repl-connect) has no process here, so a kill
+               ;; stops nothing; say so, with the pid to stop it by
+               (attached (and kill (null (repl:connection-process c))))
+               (pid (and attached (connection-pid c))))
+          (disconnect-connection c :kill kill)
+          (remove-connection name)
+          (format nil "Disconnected ~A~%~:[~;It was attached (repl-connect), not spawned: nothing was killed, the image keeps running (pid ~A).~%~]"
+                  name attached (or pid "unknown"))))))
 
 ;;; Evaluation
 

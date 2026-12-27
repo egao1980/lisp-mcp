@@ -155,7 +155,7 @@ drop its visibility facts. Once: NIL when NAME is no longer CONN
           (let ((entry (gethash name (state-entries state))))
             (and entry
                  (eq conn (entry-connection entry))
-                 (not (entry-dead entry))
+                 (not (or (entry-dead entry) (entry-saved entry)))
                  (setf (entry-dead entry) (or reason "connection closed")))))
     (note-connection name nil :state state)
     (let ((*state* state))

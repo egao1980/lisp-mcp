@@ -33,7 +33,9 @@ environment fallbacks and --help."
          (cli-option "port" :integer "HTTP port" :default 7391)
          (cli-option "token-file" :string "HTTP bearer token: the first line of FILE (else $LISP_MCP_TOKEN)")
          (cli-option "no-token" :flag "HTTP without a token")
-         (cli-option "orphan-timeout" :integer "HTTP: seconds before an idle session's images are dropped"))))
+         (cli-option "orphan-timeout" :integer "HTTP: seconds before an idle session's images are dropped")
+         (cli-option "save-idle" :integer "HTTP: seconds without a call after which an SBCL or CCL image is written to disk; the next call on it starts it again (#220)")
+         (cli-option "image-dir" :string "HTTP: where --save-idle keeps images (default: a directory in the temporary one)"))))
 
 (defun parse-command-line (args)
   "#157: ARGS (argv strings) → a plist of typed option values by keyword, with
@@ -181,7 +183,9 @@ the old names). Each endpoint has its own sessions and images."
             (setf *http-server*
                   (handler-case (funcall 'serve-http endpoints
                                          :host host :port port :token token
-                                         :orphan-timeout (getf opts :orphan-timeout))
+                                         :orphan-timeout (getf opts :orphan-timeout)
+                                         :save-idle (getf opts :save-idle)
+                                         :image-directory (index-cache-directory (getf opts :image-dir)))
                     (cannot-listen (e)              ; #192: one line, no backtrace
                       (if *server-log*
                           (server-log "~A" e)
