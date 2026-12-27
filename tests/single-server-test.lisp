@@ -186,7 +186,7 @@ one), stopped after."
 (deftest ended-sessions-keep-their-images
   (with-project (root)
     (when (shell-or-skip)
-      ;; default: kept, listed as ended, adoptable
+      ;; no timeout: kept, listed as ended, adoptable
       (with-http-server (port root)
         (let* ((old-client (http-client port))
                (old (client-caller old-client 60))
@@ -198,17 +198,71 @@ one), stopped after."
                  (ok (search "ended" (funcall new "repl-list")) "listed as ended")
                  (ok (not (nth-value 1 (funcall new "repl-connect" "adopt" "left"))))
                  (ok (search "pid" (funcall new "repl-list"))))
-            (ignore-errors (funcall new "repl-disconnect" "connection" "left")))))
-      ;; --orphan-timeout 0: stopped at the next request
-      (with-http-server (port root :orphan-timeout 0)
-        (let* ((old-client (http-client port))
-               (old (client-caller old-client 60))
-               (new (client-caller (http-client port) 60)))
-          (funcall old "repl-spawn" "backend" "shell" "name" "left")
-          (end-session port old-client)
-          (sleep 1.1)
-          (ok (not (search "left" (funcall new "repl-list"))) "an orphan past the timeout is stopped")
-          (ok (nth-value 1 (funcall new "repl-connect" "adopt" "left"))))))))
+            (ignore-errors (funcall new "repl-disconnect" "connection" "left"))))))))
+
+(defun image-gone-p (process seconds)
+  "True once PROCESS has ended, within SECONDS."
+  (loop repeat (* 10 seconds)
+        unless (process-protocol:process-alive-p process) return t
+        do (sleep 0.1)))
+
+(defun session-process (name)
+  "The process of the image NAME, whichever session of the server holds it."
+  (loop for space in (lisp-mcp::all-spaces lisp-mcp:*state*)
+        do (let ((lisp-mcp::*space* space))
+             (loop for (n . c) in (lisp-mcp:connections-snapshot :state lisp-mcp:*state*)
+                   when (equal n name) do (return-from session-process (repl-protocol:connection-process c))))))
+
+(deftest orphans-are-stopped-without-a-request
+  ;; #219: once the clients are gone nobody asks; the server looks by itself
+  (with-project (root)
+    (when (shell-or-skip)
+      (let ((lisp-mcp::*session-sweep-seconds* 0.2))
+        (with-http-server (port root :orphan-timeout 0)
+          (let* ((client (http-client port))
+                 (caller (client-caller client 60)))
+            (funcall caller "repl-spawn" "backend" "shell" "name" "left")
+            (let ((process (session-process "left")))
+              (ok process)
+              (sleep 1.5)
+              (ok (process-protocol:process-alive-p process) "a live session keeps its image")
+              (end-session port client)
+              (ok (image-gone-p process 10) "stopped, and no request came"))
+            (let ((new (client-caller (http-client port) 60)))
+              (ok (not (search "left" (funcall new "repl-list"))))
+              (ok (nth-value 1 (funcall new "repl-connect" "adopt" "left"))))))))))
+
+(deftest an-orphan-with-a-running-job-stays
+  ;; #219: work that was left to run is not cut off, unless it runs for very long
+  (with-project (root)
+    (when (shell-or-skip)
+      (let ((lisp-mcp::*session-sweep-seconds* 0.2) (busy lisp-mcp::*busy-orphan-seconds*))
+        (with-http-server (port root :orphan-timeout 0)
+          (let* ((client (http-client port))
+                 (caller (client-caller client 60)))
+            (funcall caller "repl-spawn" "backend" "shell" "name" "left")
+            (let ((process (session-process "left")))
+              (funcall caller "repl-eval" "code" "sleep 60" "timeout" 1)
+              (end-session port client)
+              (ok (not (image-gone-p process 3)) "its job still runs")
+              (unwind-protect
+                   (progn (setf lisp-mcp::*busy-orphan-seconds* 0)
+                     (ok (image-gone-p process 10) "not for ever"))
+                (setf lisp-mcp::*busy-orphan-seconds* busy)))))))))
+
+(deftest the-instructions-tell-when-images-are-stopped
+  ;; #219: a client learns the time this server was started with
+  (with-project (root)
+    (flet ((instructions (tools &rest serve-args)
+             (let* ((*server* (lisp-mcp:make-lisp-mcp-server :root root :tools tools))
+                    (handle (apply #'lisp-mcp:serve-http *server* :port (free-port) :token *test-token* serve-args)))
+               (unwind-protect (mcp:mcp-server-instructions *server*)
+                 (http-server-protocol:stop handle)))))
+      (ok (search "4 hours after the last call" (instructions "image" :orphan-timeout 14400)))
+      (ok (search " 1 hour after the last call" (instructions "image" :orphan-timeout 3600)))
+      (ok (search " 90 seconds after the last call" (instructions "image" :orphan-timeout 90)))
+      (ok (not (search "LAST" (instructions "image"))) "no timeout: nothing to tell")
+      (ok (not (search "LAST" (instructions "code" :orphan-timeout 14400))) "nor without image tools"))))
 
 (deftest a-blocked-eval-does-not-stall-another-session
   (with-project (root)

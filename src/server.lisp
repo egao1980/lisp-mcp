@@ -32,8 +32,10 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
     ((:edit :repl :debug :inspect) "verbose=true gives full detail"))
   "Arguments that carry no description, explained once: (groups text).")
 
-(defun server-instructions (&key (state *state*))
-  "Instructions for the groups STATE offers: their parts and their resources."
+(defun server-instructions (&key (state *state*) orphan-timeout)
+  "Instructions for the groups STATE offers: their parts and their resources.
+ORPHAN-TIMEOUT (#219): the seconds SERVE-HTTP was given, told to a client that
+may spawn images."
   (let* ((groups (state-tool-groups state))
          (image (image-tools-p :state state))
          (keys (append groups
@@ -47,6 +49,10 @@ because the whole text has a budget of 2650 characters (tests/jobs-test.lisp),
                  (with-output-to-string (s)
                    (loop for (key text) in *instruction-parts*
                          when (member key keys) do (write-string text s))
+                   (when (and image orphan-timeout)
+                     (multiple-value-bind (hours rest) (floor orphan-timeout 3600)
+                       (format s "~%IMAGES DO NOT LAST: ~:[~D seconds~*~;~*~D hour~:P~] after the last call of a session that has ended, its images are stopped (one with a running job may finish it). Keep what matters in files, not only in the image."
+                               (and (zerop rest) (plusp hours)) orphan-timeout hours)))
                    (let ((notes (loop for (on text) in *argument-notes*
                                       when (intersection on groups) collect text)))
                      (when notes

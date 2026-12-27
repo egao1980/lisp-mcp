@@ -23,23 +23,59 @@ STATE's roots (#127)."
               (values (uiop:ensure-directory-pathname true) t)
               (values nil nil))))))
 
+(defvar *session-sweep-seconds* 60
+  "#219: seconds between two looks for ended sessions; read when a server starts.")
+
+(defvar *busy-orphan-seconds* (* 24 3600)
+  "#219: seconds an image of an ended session may go on with a job that runs,
+whatever the orphan timeout.")
+
+(defun busy-connections (state)
+  "The connections a job of STATE runs on now."
+  (loop for job in (bt2:with-lock-held ((state-lock state)) (copy-list (state-jobs state)))
+        when (and (job-running-p job) (job-connection job))
+          collect (job-connection job)))
+
 (defun sweep-session-spaces (state orphan-timeout)
   "#118: forget the spaces of ended sessions that hold no connection; with
-ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
-  (let ((now (get-universal-time)))
+ORPHAN-TIMEOUT, stop the images of an ended session idle that long first. #219:
+one with a running job is left to it, up to *BUSY-ORPHAN-SECONDS*."
+  (let ((now (get-universal-time))
+        (busy (and orphan-timeout (busy-connections state))))
     (dolist (space (all-spaces state))
       (when (and (space-key space) (not (space-live-p space :state state)))
-        (let ((*space* space))
-          (when (and orphan-timeout (> (- now (space-last-seen space)) orphan-timeout))
+        (let ((*space* space)
+              (idle (- now (space-last-seen space))))
+          (when (and orphan-timeout (> idle orphan-timeout))
             (loop for (name . c) in (connections-snapshot :state state)
-                  do (server-log "stopping ~A of ended session ~A (not adopted in ~D s)"
-                                 name (space-label space) orphan-timeout)
-                     (ignore-errors (disconnect-connection c :kill t))
-                     (remove-connection name :state state)))
+                  unless (and (member c busy) (<= idle *busy-orphan-seconds*))
+                    do (server-log "stopping ~A of ended session ~A (not adopted in ~D s)"
+                                   name (space-label space) idle)
+                       (ignore-errors (disconnect-connection c :kill t))
+                       (remove-connection name :state state)))
           (when (zerop (bt2:with-lock-held ((state-lock state))
                          (hash-table-count (space-entries space))))
             (bt2:with-lock-held ((state-spaces-lock state))
               (remhash (space-key space) (state-spaces state)))))))))
+
+(defun start-session-sweeper (http-server states orphan-timeout)
+  "#219: a thread that sweeps the sessions of STATES while HTTP-SERVER runs, as
+no request may come any more once the clients are gone."
+  (let ((interval *session-sweep-seconds*) (log *server-log*))
+    (flet ((due () (+ (get-internal-real-time) (* interval internal-time-units-per-second))))
+      (bt2:make-thread
+       (lambda ()
+         (let ((*server-log* log))
+           (loop with next = (due)
+                 while (http-server-protocol:running-p http-server)
+                 do (sleep (min interval 0.5))
+                    (when (>= (get-internal-real-time) next)
+                      (dolist (state states)
+                        (let ((*state* state))
+                          (handler-case (sweep-session-spaces state orphan-timeout)
+                            (error (e) (server-log "session sweep failed: ~A" e)))))
+                      (setf next (due))))))
+       :name "lisp-mcp session sweep"))))
 
 (defun oauth-path-p (path)
   "#190: a path an MCP client asks for after a 401, looking for OAuth: metadata
@@ -47,7 +83,7 @@ ORPHAN-TIMEOUT, stop the images of an ended session idle that long first."
   (or (string= path "/register")
       (alexandria:starts-with-subseq "/.well-known/" path)))
 
-(defun answer-http-request (env endpoints authenticate orphan-timeout)
+(defun answer-http-request (env endpoints authenticate)
   "The token, then the endpoint of the path, then the root header, then that
 endpoint's MCP app with its server and state bound. AUTHENTICATE (#177): the
 endpoints' :AUTHENTICATE function, or NIL. It runs here too, so only a caller
@@ -69,24 +105,22 @@ with the token learns which paths and roots exist."
                (multiple-value-bind (root ok) (requested-root env state)
                  (if (not ok)
                      '(403 (:content-type "text/plain") ("Lisp-Mcp-Root is not a directory inside the server's roots"))
-                     (let ((*request-root* root))
-                       (handler-case (sweep-session-spaces state orphan-timeout)
-                         (error (e) (server-log "session sweep failed: ~A" e)))
-                       (let ((response (funcall app env))
-                             (session (request-header env "mcp-session-id")))
-                         ;; #118: a DELETE ends the client's session; its images are kept as an orphan's
-                         (when (and session (eq (getf env :request-method) :delete) (eql 204 (first response)))
-                           (alexandria:when-let ((space (find-space state session)))
-                             (setf (space-ended space) t)))
-                         response))))))))))
+                     (let* ((*request-root* root)
+                            (response (funcall app env))
+                            (session (request-header env "mcp-session-id")))
+                       ;; #118: a DELETE ends the client's session; its images are kept as an orphan's
+                       (when (and session (eq (getf env :request-method) :delete) (eql 204 (first response)))
+                         (alexandria:when-let ((space (find-space state session)))
+                           (setf (space-ended space) t)))
+                       response)))))))))
 
-(defun http-app (endpoints authenticate orphan-timeout)
+(defun http-app (endpoints authenticate)
   "The server's Clack app: health for anyone, then the Host / Origin guard, then
 ANSWER-HTTP-REQUEST. #195: a page with a rebound name gets the guard's 403 and
 nothing else, so it cannot learn which paths and directories exist."
   (let ((guarded (middleware-cors:wrap-origin-guard
                   (lambda (env)
-                    (answer-http-request env endpoints authenticate orphan-timeout)))))
+                    (answer-http-request env endpoints authenticate)))))
     (lambda (env)
       (if (and (eq (getf env :request-method) :get) (equal (getf env :path-info) "/health"))
           (list 200 '(:content-type "text/plain") (list (format nil "lisp-mcp ~A~%" *version*)))
@@ -109,34 +143,40 @@ the session's root (403 when it is not a directory inside the server's
 root). Host / Origin are guarded (403); another path is 404.
 SESSION-TIMEOUT: seconds an idle MCP session lives. ORPHAN-TIMEOUT: seconds
 the images of an ended session wait to be adopted before they are stopped
-(NIL: kept). → the http-server-protocol server; HTTP-SERVER-PROTOCOL:STOP ends it."
+(NIL: kept); a thread looks for them (#219). → the http-server-protocol server;
+HTTP-SERVER-PROTOCOL:STOP ends it."
   (check-type token (or null string))
   (check-type orphan-timeout (or null (real 0)))
   (let* ((authenticate (and token (mcp-backend-streamable-http:bearer-authenticator
                                    (list (cons token :owner)))))
          (endpoints (loop for (path . server) in (if (listp servers) servers (list (cons path servers)))
-                          do (setf (state-session-timeout (server-state server)) session-timeout)
+                          do (setf (state-session-timeout (server-state server)) session-timeout
+                                   (mcp:mcp-server-instructions server)
+                                   (server-instructions :state (server-state server) :orphan-timeout orphan-timeout))
                           collect (list path server
                                         (mcp-backend-streamable-http:make-mcp-app
                                          server :path path :session-timeout session-timeout
                                          :authenticate authenticate
                                          :session-id-function #'new-session-id))))
          (io (mapcar #'symbol-value *io-syntax-specials*))
-         (app (http-app endpoints authenticate orphan-timeout))
-         (limits (list *max-output-lines* *max-output-chars* *default-verbose*)))
-    (handler-case
-        (http-server-protocol:serve
-         (lambda (env)
-           ;; a server thread starts with the standard printer settings (#90)
-           (progv *io-syntax-specials* io
-             (destructuring-bind (lines chars verbose) limits
-               (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
-                 (funcall app env)))))
-         :host host :port port
-         ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
-         ;; unless the caller picked a backend
-         :backend
-         (or http-server-protocol:*http-server-backend*
-             (http-server-backend-async:make-async-backend)))
-      (http-server-protocol:http-server-bind-error (e)
-        (error 'cannot-listen :host host :port port :cause e)))))
+         (app (http-app endpoints authenticate))
+         (limits (list *max-output-lines* *max-output-chars* *default-verbose*))
+         (http-server
+           (handler-case
+               (http-server-protocol:serve
+                (lambda (env)
+                  ;; a server thread starts with the standard printer settings (#90)
+                  (progv *io-syntax-specials* io
+                    (destructuring-bind (lines chars verbose) limits
+                      (let ((*max-output-lines* lines) (*max-output-chars* chars) (*default-verbose* verbose))
+                        (funcall app env)))))
+                :host host :port port
+                ;; #85: the stack's own HTTP/1.1 server (io-socket, event-backend-libuv)
+                ;; unless the caller picked a backend
+                :backend
+                (or http-server-protocol:*http-server-backend*
+                    (http-server-backend-async:make-async-backend)))
+             (http-server-protocol:http-server-bind-error (e)
+               (error 'cannot-listen :host host :port port :cause e)))))
+    (start-session-sweeper http-server (mapcar (lambda (e) (server-state (second e))) endpoints) orphan-timeout)
+    http-server))
