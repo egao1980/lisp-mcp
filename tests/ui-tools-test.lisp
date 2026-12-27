@@ -130,7 +130,8 @@ text for more MAKE-HEADLESS-UI arguments."
            (find-ui-systems)
            (with-notifications (sent)
              ;; loaded through repl-eval, not repl-load-system
-             (image-eval "(asdf:load-system \"ui-protocol/headless\")")
+             (call "repl-eval" "code" "(asdf:load-system \"ui-protocol/headless\")"
+                   "timeout" 300) ; 30 s and more with nothing compiled yet
              (ok (= 1 sent) "one tools/list_changed when ui-protocol appears")
              (dolist (tool '("ui-list" "ui-tree" "ui-find" "ui-act" "ui-wait"))
                (ok (listed-p tool) (format nil "~A listed" tool)))

@@ -120,9 +120,10 @@ debugger entry."
 
 (defun indented-for-project (function &optional pathname)
   "Call FUNCTION with indentation prepared from the image and the macros of
-PATHNAME's repository (the root's without PATHNAME; #82)."
-  (ensure-project-indentation pathname)
-  (funcall function))
+PATHNAME's repository (the root's without PATHNAME; #82). Second value: NIL, or
+why macros may be missing (#213)."
+  (let ((missing (ensure-project-indentation pathname)))
+    (values (funcall function) missing)))
 
 (defun backward-p (args)
   (string-equal (arg-string args "direction" "forward") "backward"))
@@ -281,18 +282,30 @@ last inside it, in FILE or target_path."
       (format nil "move ~S ~A → ~S ~A" (arg-string item "locator") (batch-file-name file)
               (arg-string item "target_locator") (batch-file-name target-file)))))
 
-(defun batch-sources (batch &optional (directory (state-root *state*)) name)
+(defun repository-entries (directory nested)
+  "#213: the index entries of all files under DIRECTORY (NESTED as for
+PROJECT-FILES), for a change that must not miss one: a BAD-ARGUMENT when the
+index does not have them in three quarters of *SEARCH-SECONDS*."
+  (multiple-value-bind (done running) (await-index directory (* 3/4 *search-seconds*) :nested nested)
+    (cond ((null done)
+           (bad-argument "Not all files are known yet: ~A. Nothing was written; call again." (build-note running)))
+          ((plusp (build-left done))
+           (bad-argument "Not all files could be read: ~A. Nothing was written." (build-stopped done)))
+          (t (build-entries done)))))
+
+(defun batch-sources (batch &optional (directory (state-root *state*)) name (nested t))
   "The parsed sources under DIRECTORY with BATCH's current texts in their
 place, and the files it creates. Second value: true when BATCH has changed none.
 #91: with NAME (upcased), only the files that may name it, the files with
-package forms and BATCH's files."
+package forms and BATCH's files. #213: NESTED NIL, without the repositories
+below DIRECTORY."
   (let* ((all (if name
-                  (loop for (path . s) in (index-scope directory)
+                  (loop for (path . s) in (repository-entries directory nested)
                         when (or (mentions-p (summary-symbols s) name)
                                  (summary-package-text s)
                                  (gethash (namestring path) (batch-files batch)))
                           append (handler-case (list (cached-source path)) (error () '())))
-                  (project-sources :directory directory)))
+                  (project-sources :directory directory :nested nested)))
          (sources (mapcar (lambda (ps)
                             (let ((file (gethash (namestring (src:parsed-source-path ps)) (batch-files batch))))
                               (if file (batch-file-current file) ps)))
@@ -312,7 +325,7 @@ path only."
            (directory (if scope-path
                           (project-directory (resolve-project-path scope-path :must-exist nil))
                           (state-root *state*))))
-      (multiple-value-bind (sources unchanged) (batch-sources batch directory (string-upcase name))
+      (multiple-value-bind (sources unchanged) (batch-sources batch directory (string-upcase name) (null scope-path))
         (let* ((path (arg-string item "path"))
                (scope (if path
                           (remove (batch-key path) sources
@@ -564,18 +577,21 @@ time (*EDIT-LOCK*); compile=true compiles after the lock is let go."
                (ops (loop for item in items
                           for i from 0
                           collect (handler-bind ((error (lambda (c) (item-failed i nil item c))))
-                                    (item-op item))))
-               (lines (flet ((run ()
-                               (loop for item in items
-                                     for op in ops
-                                     for i from 0
-                                     collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
-                                               (format nil "~D ~A" i (run-item batch op item args))))))
-                        (if (every (lambda (op) (string= (edit-op-name op) "new-file")) ops)
-                            (run)
-                            (indented-for-project #'run (edit-scope-file items args))))))
-          (multiple-value-bind (written compile-files) (write-batch batch args)
-            (values (format nil "~{~A~%~}~A" lines written) compile-files))))
+                                    (item-op item)))))
+          (multiple-value-bind (lines missing)
+              (flet ((run ()
+                       (loop for item in items
+                             for op in ops
+                             for i from 0
+                             collect (handler-bind ((error (lambda (c) (item-failed i op item c))))
+                                       (format nil "~D ~A" i (run-item batch op item args))))))
+                (if (every (lambda (op) (string= (edit-op-name op) "new-file")) ops)
+                    (run)
+                    (indented-for-project #'run (edit-scope-file items args))))
+            (multiple-value-bind (written compile-files) (write-batch batch args)
+              (values (format nil "~{~A~%~}~A~@[Note: ~A; calls of macros defined in other files may be indented like function calls.~%~]"
+                              lines written missing)
+                      compile-files)))))
     (with-text (s)
       (write-string text s)
       (dolist (file compile-files)

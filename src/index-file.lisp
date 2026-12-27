@@ -147,19 +147,25 @@ logged, never signalled: the index then reads the files), else T."
     t))
 
 (defun attach-index-files (index state)
-  "#93: load each root's index file into INDEX, a new index, and keep INDEX on
-disk from now on. A root whose file was not trusted is written at the next save."
-  (let* ((directory (state-index-cache state))
-         (roots (sort (mapcar #'namestring (state-roots state)) #'> :key #'length))
-         (disk (mapcar (lambda (r) (cons r (index-file-name directory r))) roots))
-         (rejected (loop for (root . file) in disk
-                         unless (load-index-file index file root) collect root)))
-    ;; set after loading: what was loaded is no change
-    (bt2:with-lock-held ((index-lock index))
-      (setf (index-disk index) disk
-            (index-dirty index) rejected))
-    (trim-index index)
-    index))
+  "#93: load each root's index file into INDEX, and keep INDEX on disk from now
+on, once; nothing without STATE-INDEX-CACHE. A root whose file was not trusted
+is written at the next save. #213: called by the index threads, so that no call
+has to wait for it; INDEX-DISK is NIL until then, and nothing is saved."
+  (bt2:with-lock-held ((index-save-lock index))
+    (unless (index-attached index)
+      (when (state-index-cache state)
+        (let* ((directory (state-index-cache state))
+               (roots (sort (mapcar #'namestring (state-roots state)) #'> :key #'length))
+               (disk (mapcar (lambda (r) (cons r (index-file-name directory r))) roots))
+               (rejected (loop for (root . file) in disk
+                               unless (load-index-file index file root) collect root)))
+          ;; set after loading: what was loaded is no change
+          (bt2:with-lock-held ((index-lock index))
+            (setf (index-disk index) disk
+                  (index-dirty index) rejected))
+          (trim-index index)))
+      (setf (index-attached index) t)))
+  index)
 
 ;;; Writing
 
@@ -225,7 +231,8 @@ not failed."
 
 (defun index-saving-handler (state handler)
   "#93: HANDLER, then STATE's index files written when the call changed the
-index, before it returns (also when it signals)."
+index, before it returns (also when it signals). #213: not while the index is
+being built; the index thread writes them at the end."
   (lambda (args)
     (unwind-protect (funcall handler args)
-      (save-index state))))
+      (unless (index-builds (state-index state)) (save-index state)))))

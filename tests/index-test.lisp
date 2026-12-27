@@ -24,13 +24,13 @@ the last seconds."
   "→ (values FUNCTION's first value, names of the files it read, namestrings
 of the directories it listed). With TRUST-DATES every date is trusted
 (*RACY-WINDOW*), as Windows cannot backdate files."
-  (progv '(lisp-mcp::*files-read* lisp-mcp::*directories-listed* lisp-mcp::*racy-window*)
-      (list () () (if trust-dates -1000000 lisp-mcp::*racy-window*))
-    (let ((value (funcall function)))
-      (values value
-              (remove-duplicates (mapcar #'file-namestring (symbol-value 'lisp-mcp::*files-read*))
-                                 :test #'string=)
-              (symbol-value 'lisp-mcp::*directories-listed*)))))
+  (let ((read (list '())) (listed (list '())))
+    (progv '(lisp-mcp::*files-read* lisp-mcp::*directories-listed* lisp-mcp::*racy-window*)
+        (list read listed (if trust-dates -1000000 lisp-mcp::*racy-window*))
+      (let ((value (funcall function)))
+        (values value
+                (remove-duplicates (mapcar #'file-namestring (first read)) :test #'string=)
+                (first listed))))))
 
 (defun index-project (root &key (files 20))
   "A repository under ROOT: a package, a macro file, FILES plain files and
@@ -142,3 +142,93 @@ src/target.lisp, all an hour old."
       ;; dropped files are read again when asked for
       (ok (search "p3/f7.lisp" (call "source-find-definitions" "symbol" "g7" "package" "p3-7")))
       (ok (<= (lisp-mcp::index-bytes (lisp-mcp::state-index lisp-mcp:*state*)) lisp-mcp::*code-index-limit*)))))
+
+;;; #213: one-file calls do not wait for the index
+
+(defun seconds-of (function)
+  "→ (values FUNCTION's first value, the seconds it took)."
+  (let* ((start (get-internal-real-time))
+         (value (funcall function)))
+    (values value (/ (- (get-internal-real-time) start) internal-time-units-per-second 1.0))))
+
+(defun call-with-held-index (function)
+  "Call FUNCTION while reading any file for the index takes until it returns:
+the build a call starts gets nowhere."
+  (let* ((real (fdefinition 'lisp-mcp::summarize-source))
+         (held t)
+         (deadline (+ (get-universal-time) 60)))
+    (unwind-protect
+         (progn
+           (setf (fdefinition 'lisp-mcp::summarize-source)
+                 (lambda (&rest args)
+                   (loop while (and held (< (get-universal-time) deadline)) do (sleep 0.01))
+                   (apply real args)))
+           (funcall function))
+      (setf held nil)
+      (lisp-mcp::wait-for-index-builds lisp-mcp::*state*)
+      (setf (fdefinition 'lisp-mcp::summarize-source) real))))
+
+(deftest one-file-calls-do-not-wait-for-the-index
+  (with-project (root)
+    (index-project root :files 5)
+    (call-with-held-index
+     (lambda ()
+       (flet ((quick (what wanted function)
+                (multiple-value-bind (text seconds) (seconds-of function)
+                  (ok (search wanted text) (format nil "~A: ~A" what text))
+                  (ok (< seconds 1) (format nil "~A took ~,2F s" what seconds)))))
+         (quick "outline" "target" (lambda () (call "source-outline" "path" "repo/src/target.lisp")))
+         (quick "read" ":here" (lambda () (call "source-read" "path" "repo/src/target.lisp" "locator" "defun target")))
+         (quick "edit" "Wrote repo/src/f1.lisp"
+                (lambda () (edit "op" "replace" "path" "repo/src/f1.lisp" "locator" "defun f1" "code" "(defun f1 () 1)")))
+         (quick "edit says what it does not know" "index"
+                (lambda () (edit "op" "replace" "path" "repo/src/f2.lisp" "locator" "defun f2" "code" "(defun f2 () 2)"))))))
+    (ok (search "(with-thing (x)
+    x)"
+                (progn (edit "op" "replace" "path" "repo/src/f1.lisp" "locator" "defun f1"
+                             "code" (format nil "(defun f1 ()~%(with-thing (x)~%x))"))
+                  (project-text root "repo/src/f1.lisp")))
+        "with the index built, the macro is known")))
+
+(deftest a-search-says-how-far-the-index-is
+  (with-project (root)
+    (index-project root :files 5)
+    (call-with-held-index
+     (lambda ()
+       (let ((lisp-mcp::*search-seconds* 1))
+         (multiple-value-bind (text seconds)
+             (seconds-of (lambda () (call "source-find-definitions" "symbol" "idx:target")))
+           (ok (search "PARTIAL" text) text)
+           (ok (search "0 of 8 files" text) text)
+           (ok (< seconds 3) (format nil "~,2F s" seconds))))))
+    (let ((text (call "source-find-definitions" "symbol" "idx:target")))
+      (ok (search "target.lisp" text) text)
+      (ng (search "PARTIAL" text) text))))
+
+(deftest scans-leave-out-skipped-directories
+  (with-project (root)
+    (write-project-file root "a.lisp" "(defun a () 1)")
+    (write-project-file root "x/node_modules/b.lisp" "(defun b () 1)")
+    (write-project-file root "copies/c.lisp" "(defun c () 1)")
+    (write-project-file root "x/copies/d.lisp" "(defun d () 1)")
+    (flet ((names ()
+             (mapcar #'pathname-name (lisp-mcp::project-files :state (lisp-mcp::make-state :root root)))))
+      (ok (equal '("a" "c" "d") (names)))
+      (let ((lisp-mcp::*skipped-directories*
+              (list (namestring (merge-pathnames "copies/" (truename root))))))
+        (ok (equal '("a" "d" "b") (names)) "a path leaves out that directory")))
+    (ok (search "defun b" (call "source-read" "path" "x/node_modules/b.lisp" "locator" "defun b")))))
+
+(deftest a-repository-ends-where-a-nested-one-starts
+  ;; #213: a workspace that is a repository itself holds other checkouts
+  (with-project (root)
+    (index-project root :files 2)
+    (write-project-file root "repo/lane/.git" "gitdir: elsewhere")
+    (write-project-file root "repo/lane/other.lisp" (format nil "(in-package #:idx)~%(defun nested () 1)~%"))
+    (backdate-tree root)
+    (multiple-value-bind (text read)
+        (watched (lambda () (edit "op" "replace" "path" "repo/src/f1.lisp" "locator" "defun f1" "code" "(defun f1 () 1)")))
+      (ok (search "Wrote" text) text)
+      (ng (member "other.lisp" read :test #'string=) (format nil "read ~{~A~^ ~}" read)))
+    (ok (search "other.lisp" (call "source-find-definitions" "symbol" "idx:nested"))
+        "a search of the root still finds it")))

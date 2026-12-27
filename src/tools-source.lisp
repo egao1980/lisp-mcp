@@ -241,23 +241,33 @@ close matches."
   "Learn the &body macros (roles, wrappers) of PATHNAME's repository (the
 root's without PATHNAME) unless no macro or package form changed since:
 selectors, definition locators and outlines use them. #91: the index reads
-only the changed files, and learning only the macro files."
+only the changed files, and learning only the kept macro heads. #213: waits
+*PROJECT-SECONDS* at most. → NIL, or why macros may be missing: the index is
+not ready, and only what was learned before, or PATHNAME's own macros, is known."
   (let ((directory (if pathname (project-directory pathname) (state-root *state*))))
-    (let ((entries (index-scope directory)))
-      (unless (indentation-current-p directory)
-        (prepare-indentation (indentation-sources entries) directory)))))
+    (multiple-value-bind (done running) (await-index directory *project-seconds* :nested nil)
+      (cond (done
+             (unless (indentation-current-p directory)
+               (prepare-indentation (indentation-sources (build-entries done)) directory))
+             (and (plusp (build-left done)) (build-stopped done)))
+            (t
+             (prepare-indentation (and pathname (probe-file pathname)
+                                       (handler-case (list (cached-source pathname)) (error () '())))
+                                  directory t)
+             (build-note running))))))
 
 (defun call-with-locator (parsed locator function)
   "Call FUNCTION with LOCATOR (a string) parsed; its locator conditions become
 BAD-ARGUMENTs that list close matches or candidates with their patterns. A
-pattern or selector learns the project's &body macros first (roles)."
-  (let ((parsed-locator (parse-locator locator)))
-    (when (member (first parsed-locator) '(:pattern :select :either :definition))
-      (ensure-project-indentation (src:parsed-source-path parsed)))
+pattern or selector learns the project's &body macros first (roles); a miss
+says when they are not all known yet (#213)."
+  (let* ((parsed-locator (parse-locator locator))
+         (missing (and (member (first parsed-locator) '(:pattern :select :either :definition))
+                       (ensure-project-indentation (src:parsed-source-path parsed)))))
     (handler-bind ((src:locator-not-found
                      (lambda (c)
-                       (bad-argument "No form matches locator ~S. ~A" locator
-                                     (locator-miss-hint parsed (src:locator-error-locator c) c))))
+                       (bad-argument "No form matches locator ~S. ~A~@[ (Note: ~A; the @body of macros in other files is not known yet.)~]"
+                                     locator (locator-miss-hint parsed (src:locator-error-locator c) c) missing)))
                    (src:ambiguous-locator
                      (lambda (c)
                        (bad-argument "Locator ~S matches ~D forms; pick one with (:nth N …) or (:near LINE …), or use one of:~{~%  ~A~}"
@@ -311,34 +321,35 @@ has room. Once it refuses it keeps refusing. Second value: why not."
                (values nil (setf refused "not read: the server's heap is nearly full")))
               (t (incf bytes size) t))))))
 
-(defun project-sources (&key (progress-message "Reading") (directory (state-root *state*)))
+(defun project-sources (&key (progress-message "Reading") (directory (state-root *state*)) (nested t))
   "Parsed sources of every project file under DIRECTORY (default the root;
-PROJECT-DIRECTORY gives a file's repository). One that vanished since the
-listing or cannot be read is left out (and dropped from the cache), so it
-cannot fail a call on another file; cached files no longer listed are
-dropped (#82). #137: the files past the read budget (MAKE-READ-BUDGET) are
-left out too, so a root without repositories (a home directory) cannot
-exhaust the heap. Second value: ((relative-name . reason) ...) for those."
-  (let ((skipped '())
-        (budget (make-read-budget))
-        (files (project-files :directory directory)))
-    (prune-cache directory (mapcar #'namestring files))
-    (values (remove nil (call-with-progress
-                         files progress-message
-                         (lambda (file)
-                           (multiple-value-bind (ok why) (funcall budget file)
-                             (if (not ok)
-                                 (progn (push (cons (relative-name file) why) skipped) nil)
-                                 (handler-case (cached-source file)
-                                   (error (e)
-                                     (forget-source file)
-                                     (push (cons (relative-name file)
-                                                 (if (probe-file file)
-                                                     (substitute #\Space #\Newline (princ-to-string e))
-                                                     "deleted"))
-                                           skipped)
-                                     nil)))))))
-            (nreverse skipped))))
+PROJECT-DIRECTORY gives a file's repository; NESTED as for PROJECT-FILES). One
+that vanished since the listing or cannot be read is left out (and dropped from
+the cache), so it cannot fail a call on another file; cached files no longer
+listed are dropped (#82). #137: the files past the read budget
+(MAKE-READ-BUDGET) are left out too, so a root without repositories (a home
+directory) cannot exhaust the heap. Second value: ((relative-name . reason) ...)
+for those."
+  (multiple-value-bind (files all) (project-files :directory directory :nested nested)
+    (let ((skipped '())
+          (budget (make-read-budget)))
+      (when all (prune-cache directory (mapcar #'namestring files)))
+      (values (remove nil (call-with-progress
+                           files progress-message
+                           (lambda (file)
+                             (multiple-value-bind (ok why) (funcall budget file)
+                               (if (not ok)
+                                   (progn (push (cons (relative-name file) why) skipped) nil)
+                                   (handler-case (cached-source file)
+                                     (error (e)
+                                       (forget-source file)
+                                       (push (cons (relative-name file)
+                                                   (if (probe-file file)
+                                                       (substitute #\Space #\Newline (princ-to-string e))
+                                                       "deleted"))
+                                             skipped)
+                                       nil)))))))
+              (nreverse skipped)))))
 
 (defun skipped-note (skipped)
   "A note naming the project files PROJECT-SOURCES left out, or \"\"."
@@ -350,11 +361,22 @@ exhaust the heap. Second value: ((relative-name . reason) ...) for those."
                     collect (format nil "~A: ~A" name
                                     (if (> (length reason) 160) (format nil "~A~A" (subseq reason 0 160) (code-char 8230)) reason))))))
 
-(defun partial-note (gate left)
-  "#192: what a search says when GATE stopped it with LEFT files to go, or \"\"."
+(defun search-entries (root gate)
+  "#213: → (values entries skipped left why) of the files under ROOT, as
+INDEX-SCOPE. Waits for the index three quarters of *SEARCH-SECONDS*, then takes
+the files it knows; WHY says how far it is."
+  (multiple-value-bind (done running) (await-index root (* 3/4 *search-seconds*))
+    (if done
+        (values (build-entries done) (build-skipped done) (build-left done) (build-stopped done))
+        (multiple-value-bind (entries skipped left) (index-scope root :keep nil :read nil :gate gate)
+          (values entries skipped (max 1 left) (build-note running))))))
+
+(defun partial-note (gate left &optional building)
+  "#192: what a search says when GATE stopped it with LEFT files to go, or \"\".
+#213: BUILDING: why the index does not know all files (BUILD-NOTE), or NIL."
   (if (plusp left)
-      (format nil "PARTIAL: ~A; ~D file~:P not searched. Search a narrower root, or call again (indexed files are not read again).~%"
-              (funcall gate) left)
+      (format nil "PARTIAL: ~{~A~^; ~}; ~D file~:P not searched. Search a narrower root, or call again (indexed files are not read again).~%"
+              (or (remove nil (list building (funcall gate))) '("files are missing")) left)
       ""))
 
 (defun search-root (name line-function)
@@ -363,7 +385,7 @@ LINE-FUNCTION takes the package model and a parsed source and returns the text
 of its hits, a list of lines; it must not return the source or its nodes.
 → (values lines model note file-count); NOTE names the files left out."
   (let ((gate (make-search-gate)) (root (state-root *state*)))
-    (multiple-value-bind (entries skipped left) (index-scope root :keep nil :gate gate)
+    (multiple-value-bind (entries skipped left building) (search-entries root gate)
       (let ((model (scope-package-model entries root :keep (zerop left)))
             (lines '()))
         (multiple-value-bind (missed unread)
@@ -371,7 +393,7 @@ of its hits, a list of lines; it must not return the source or its nodes.
                                   (setf lines (revappend (funcall line-function model source) lines)))
                                 entries name gate)
           (values (nreverse lines) model
-                  (concatenate 'string (partial-note gate (+ left unread))
+                  (concatenate 'string (partial-note gate (+ left unread) building)
                                (skipped-note (append skipped missed)))
                   (length entries)))))))
 
@@ -458,7 +480,7 @@ used, so nothing is interned."
                                  unless rule do (bad-argument "Unknown rule ~A" name)
                                  collect rule))))
            (skipped '())
-           (model (and rules (multiple-value-bind (sources missed) (project-sources :directory (project-directory (src:parsed-source-path parsed)))
+           (model (and rules (multiple-value-bind (sources missed) (project-sources :directory (project-directory (src:parsed-source-path parsed)) :nested nil)
                                (setf skipped missed)
                                (project-model sources)))))
       (concatenate 'string
@@ -551,7 +573,7 @@ used, so nothing is interned."
     (input-schema)
   ;; #91: from the package forms the index keeps
   (let ((gate (make-search-gate)) (root (state-root *state*)))
-    (multiple-value-bind (entries skipped left) (index-scope root :keep nil :gate gate)
+    (multiple-value-bind (entries skipped left building) (search-entries root gate)
       (declare (ignore skipped))
       (let ((packages (src:package-model-packages (scope-package-model entries root :keep (zerop left)))))
         (concatenate
@@ -568,4 +590,4 @@ used, so nothing is interned."
                            (src:package-info-use p) (length (src:package-info-exports p))
                            (loop for (nick . target) in (src:package-info-local-nicknames p)
                                  collect (format nil "~A=~A" nick target)))))))
-         (partial-note gate left))))))
+         (partial-note gate left building))))))

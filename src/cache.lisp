@@ -4,10 +4,11 @@
 ;;; date or length changed. The package model and the indentation learned
 ;;; from project macros are rebuilt only when some source changed.
 
-(defvar *source-cache-limit* (* 16 1024 1024)
+(defvar *source-cache-limit* (* 4 1024 1024)
   "#82: source bytes (file lengths) the parsed-source cache keeps. Parsed, a
-byte takes about 25 bytes of heap, so the default holds some 400 MB. Past it
-the least recently used files are dropped (and read again when asked for).")
+byte takes about 25 bytes of heap, so the default holds some 100 MB (400 MB
+before 0.36.0, #213). Past it the least recently used files are dropped (and
+read again when asked for).")
 
 (defclass source-cache ()
   ((entries :initform (make-hash-table :test #'equal) :reader cache-entries
@@ -60,7 +61,7 @@ whole root does not push out the files edits work on."
               (setf (fourth entry) (incf (cache-clock cache)))
               (return-from cached-source parsed)))))
       (let ((fresh (src:read-source-file pathname)))
-        (unless (eq *files-read* :off) (push key *files-read*))
+        (when *files-read* (push key (first *files-read*)))
         (when keep
           (bt2:with-lock-held ((cache-lock cache))
             (drop-entry-locked cache key)
