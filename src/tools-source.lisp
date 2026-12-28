@@ -12,7 +12,12 @@
              (and ch (values (repl:repl-channel-connection ch) (repl:repl-channel-thread ch)))))
           (t (let ((name (bt2:with-lock-held ((state-lock *state*))
                            (or (arg-string args "connection") (state-default-connection *state*)))))
-               (and name (values (connection-named name) nil)))))))
+               (and name (values (if (saved-entry name)
+                                     ;; #220: started before the job, which is on its connection; an
+                                     ;; image that does not start: the handler says so
+                                     (ignore-errors (find-connection name))
+                                     (connection-named name))
+                                 nil)))))))
 
 (defun capability-missing (tool condition conn)
   "A CAPABILITY-MISSING for TOOL from CONDITION (a REPL:REPL-NOT-SUPPORTED) on

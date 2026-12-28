@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.37.1"
+  :version "0.38.0"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,11 +7,11 @@
                (:version "lisp-source-protocol" "0.5.5")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                ;; 0.15.0 (#201): :readtable of repl-compile-string
-               (:version "repl-protocol" "0.15.0")
+               (:version "repl-protocol" "0.18.1")
                ;; image spawn (project-image-command) and the wire symbols
                "repl-protocol/swank-family"
-               (:version "repl-backend-swank" "0.3.2")
-               (:version "repl-backend-slynk" "0.3.2")
+               (:version "repl-backend-swank" "0.5.0")
+               (:version "repl-backend-slynk" "0.5.0")
                (:version "process-protocol" "0.8.0")
                (:version "process-backend-uiop" "0.3.7")
                ;; 0.11.0: make-image-content
@@ -72,6 +72,7 @@
                (:file "output")
                (:file "jobs")
                (:file "visibility")
+               (:file "idle")
                (:file "server")
                (:file "main"))
   :in-order-to ((test-op (test-op "lisp-mcp/tests"))))
@@ -160,7 +161,8 @@
                ;; #93: the code index on disk; uses index-test's and cli-test's helpers
                (:file "index-cache-test")
                ;; #172: read-only roots; uses cli-test's helpers
-               (:file "read-roots-test"))
+               (:file "read-roots-test")
+               (:file "idle-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
