@@ -1,5 +1,5 @@
 (defsystem "lisp-mcp"
-  :version "0.38.1"
+  :version "0.38.2"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -35,7 +35,7 @@
                (:version "cli-backend-clingon" "0.3.0")
                ;; #217: the code index on disk; sqlite 0.2.1.3 brings its library on every platform
                (:version "sql-protocol" "0.7.0")
-               (:version "sql-backend-sqlite3" "0.2.4")
+               (:version "sql-backend-sqlite3" "0.2.5")
                (:version "sqlite" "0.2.1.3"))
   ;; repl-spawn images load swank / slynk with ASDF from where this image finds
   ;; them; the server never loads them, so they are install roots (cl-repo sync,
