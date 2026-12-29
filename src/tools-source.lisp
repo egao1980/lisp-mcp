@@ -253,12 +253,13 @@ not ready, and only what was learned before, or PATHNAME's own macros, is known.
     (multiple-value-bind (done running) (await-index directory *project-seconds* :nested nil)
       (cond (done
              (unless (indentation-current-p directory)
-               (prepare-indentation (indentation-sources (build-entries done)) directory))
+               (prepare-indentation (indentation-sources (build-entries done))
+                                    :scope directory :packages (entries-package-model (build-entries done))))
              (and (plusp (build-left done)) (build-stopped done)))
             (t
              (prepare-indentation (and pathname (probe-file pathname)
                                        (handler-case (list (cached-source pathname)) (error () '())))
-                                  directory t)
+                                  :scope directory :partial t)
              (build-note running))))))
 
 (defun call-with-locator (parsed locator function)
@@ -530,7 +531,7 @@ used, so nothing is interned."
     (multiple-value-bind (lines model note files)
         (search-root (string-upcase name)
                      (lambda (model source)
-                       (loop for (ps . entry) in (src:find-definitions model package name :sources (list source))
+                       (loop for (ps . entry) in (src:find-definitions model package name (list source))
                              for node = (src:outline-entry-node entry)
                              collect (format nil "~A:~A ~A ~A [~A]~%" (relative-name (src:parsed-source-path ps))
                                              (position-string ps (src:node-start node))
@@ -553,7 +554,7 @@ used, so nothing is interned."
     (multiple-value-bind (lines model note)
         (search-root (string-upcase name)
                      (lambda (model source)
-                       (loop for (ps . node) in (src:find-references model package name :sources (list source))
+                       (loop for (ps . node) in (src:find-references model package name (list source))
                              collect (format nil "  ~A:~A ~A~@[  ~A~]~%" (relative-name (src:parsed-source-path ps))
                                              (position-string ps (src:node-start node)) (src:node-text node)
                                              ;; an operator: the call's selector
@@ -587,12 +588,10 @@ used, so nothing is interned."
              (format nil "No package definitions in ~D files~%" (length entries))
              (with-text (s)
                (dolist (p packages)
-                 (let ((ps (src:package-info-source p)) (node (src:package-info-node p)))
-                   (format s "~A~@[ (nicknames ~{~A~^ ~})~]~@[  ~A~]~%  use ~{~A~^ ~}; ~D export~:P~@[; local nicknames ~{~A~^ ~}~]~%"
-                           (src:package-info-name p) (src:package-info-nicknames p)
-                           (and ps node (format nil "~A:~A" (relative-name (src:parsed-source-path ps))
-                                                (position-string ps (src:node-start node))))
-                           (src:package-info-use p) (length (src:package-info-exports p))
-                           (loop for (nick . target) in (src:package-info-local-nicknames p)
-                                 collect (format nil "~A=~A" nick target)))))))
+                 (format s "~A~@[ (nicknames ~{~A~^ ~})~]  ~A:~D:~D~%  use ~{~A~^ ~}; ~D export~:P~@[; local nicknames ~{~A~^ ~}~]~%"
+                         (src:package-info-name p) (src:package-info-nicknames p)
+                         (relative-name (src:package-info-path p)) (src:package-info-line p) (src:package-info-column p)
+                         (src:package-info-use p) (length (src:package-info-exports p))
+                         (loop for (nick . target) in (src:package-info-local-nicknames p)
+                               collect (format nil "~A=~A" nick target))))))
          (partial-note gate left building))))))

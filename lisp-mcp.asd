@@ -1,10 +1,10 @@
 (defsystem "lisp-mcp"
-  :version "0.38.0"
+  :version "0.38.1"
   :description "Common Lisp MCP server: static analysis, structural editing, live Swank/Slynk images"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("alexandria" "bordeaux-threads"
-               (:version "lisp-source-protocol" "0.5.5")
+               (:version "lisp-source-protocol" "0.6.0")
                ;; 0.8.0: runtime-neutral sessions (capabilities, :context, trace)
                ;; 0.15.0 (#201): :readtable of repl-compile-string
                (:version "repl-protocol" "0.18.1")

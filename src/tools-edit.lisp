@@ -333,7 +333,7 @@ path only."
                           sources))
                (model (if unchanged (project-model sources) (src:build-package-model sources)))
                (new-name (require-arg item "new_name"))
-               (plans (src:rename-symbol model package name new-name :sources scope)))
+               (plans (src:rename-symbol model package name new-name scope)))
           (dolist (plan plans) (batch-apply batch plan))
           (format nil "rename-symbol ~A::~A → ~A: ~:[no references~;~:*~D file~:P~]"
                   package name new-name (and plans (length plans))))))))

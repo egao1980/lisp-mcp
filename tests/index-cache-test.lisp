@@ -38,6 +38,21 @@ CACHE (NIL: none) → (values text files-read)."
         (ok (search "repo/src/target.lisp:3:0 defun TARGET" text) text)
         (ok (subsetp read '("target.lisp") :test #'string=) (format nil "read ~{~A~^ ~}" read))))))
 
+(deftest index-cache-packages-after-a-restart
+  ;; #225: a row holds the text of the package forms; their names and places are
+  ;; read from it, not from the files
+  (with-project (root)
+    (index-project root)
+    (let ((cache (index-cache-dir root)) (first nil))
+      (flet ((packages ()
+               (let ((*server* (lisp-mcp:make-lisp-mcp-server :root root :index-cache cache)))
+                 (watched (lambda () (call "source-packages"))))))
+        (setf first (packages))
+        (ok (search "IDX  repo/package.lisp:1:0" first) first)
+        (multiple-value-bind (text read) (packages)
+          (ok (equal first text))
+          (ok (null read) (format nil "read ~{~A~^ ~}" read)))))))
+
 (deftest index-cache-reads-changed-files-again
   ;; #93: an entry whose date or size changed since the cache was written is not trusted
   (with-project (root)
