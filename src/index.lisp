@@ -68,8 +68,8 @@ Windows) the portable calls answer; a directory's date may then be NIL."
   (package-symbols (make-array 0 :element-type 'fixnum) :type (simple-array fixnum (*)))
   ;; NIL, or the package forms at their lines and columns, blanks elsewhere
   (package-text nil)
-  ;; PACKAGE-TEXT read, made when first asked for
-  (package-source nil)
+  ;; the PACKAGE-INFOs of PACKAGE-TEXT; NIL also until SUMMARY-PACKAGE-INFOS reads it
+  (packages nil)
   ;; true when the file defines macros (top level, PROGN, EVAL-WHEN)
   (macro-p nil)
   ;; what learning indentation reads in the file: in-package names, package forms, macro heads
@@ -248,12 +248,6 @@ symlinked directories skipped, as PROJECT-FILES). Stops listing past LIMIT."
     (maphash (lambda (k v2) (declare (ignore v2)) (setf (aref v i) k) (incf i)) table)
     (sort v #'<)))
 
-(defun package-form-nodes (parsed)
-  "The package forms of PARSED, in order."
-  (let ((model (src:build-package-model (list parsed))))
-    (sort (remove-duplicates (remove nil (mapcar #'src:package-info-node (src:package-model-packages model))))
-          #'< :key #'src:node-start)))
-
 (defun package-forms-text (parsed nodes)
   "The text of NODES at their lines and columns, blanks elsewhere: a position
 in it is the same line and column in PARSED."
@@ -294,7 +288,7 @@ in it is the same line and column in PARSED."
 
 (defun summarize-source (parsed date size checked)
   "A FILE-SUMMARY of PARSED."
-  (let* ((package-nodes (package-form-nodes parsed))
+  (let* ((package-nodes (src:package-forms parsed))
          (spans (mapcar (lambda (n) (cons (src:node-start n) (src:node-end n))) package-nodes))
          (outside (make-hash-table))
          (inside (make-hash-table))
@@ -318,12 +312,12 @@ in it is the same line and column in PARSED."
       (make-file-summary
        :date date :size size :checked checked
        :symbols symbols :package-symbols package-symbols
-       :package-text package-text :macro-p (and macros t)
+       :package-text package-text :packages (src:package-infos parsed) :macro-p (and macros t)
        :indent-key (and (or macros package-text)
                         (list (mapcar #'cdr (src:source-packages parsed)) package-text macros))
        :bytes (+ 256 (* 8 (+ (length symbols) (length package-symbols)))
-                 ;; the text, and the parsed package forms when they are made
-                 (* 12 (length package-text))
+                 ;; the text, and the names in PACKAGES
+                 (* 8 (length package-text))
                  (loop for m in macros sum (* 4 (length m))))))))
 
 (defun install-summary (index key summary &key (changed t))
@@ -587,10 +581,25 @@ call's own, about every 5 %."
     (and (< lo (length vector)) (= (aref vector lo) h))))
 
 (defun package-source (pathname summary)
-  "SUMMARY's package forms read, at their places in PATHNAME (made once)."
-  (or (summary-package-source summary)
-      (setf (summary-package-source summary)
-            (src:read-source (summary-package-text summary) :path (namestring pathname)))))
+  "SUMMARY's package forms read, at their places in PATHNAME. Read again each
+time: a tree takes about 25 times its text (lisp-source-protocol#59)."
+  (src:read-source (summary-package-text summary) :path (namestring pathname)))
+
+(defun summary-package-infos (pathname summary)
+  "The PACKAGE-INFOs of SUMMARY's package forms; read once from their text when
+SUMMARY came from the index on disk."
+  (when (summary-package-text summary)
+    (or (summary-packages summary)
+        (setf (summary-packages summary)
+              (src:package-infos (package-source pathname summary))))))
+
+(defun entries-package-model (entries)
+  "Package model of the package forms in ENTRIES (as INDEX-SCOPE gives them)."
+  (let ((model (src:build-package-model '())))
+    (loop for (path . s) in entries
+          do (dolist (info (summary-package-infos path s))
+               (src:add-package-info model info)))
+    model))
 
 (defun macro-source (pathname summary)
   "#213: the heads of SUMMARY's &body macros read, after the file's in-package
@@ -615,9 +624,7 @@ SCOPE's files) does not keep it for the next call."
         (when (and hit (eql (second hit) (index-package-generation index)))
           (return-from scope-package-model (cddr hit)))))
     (let* ((generation (bt2:with-lock-held ((index-lock index)) (index-package-generation index)))
-           (model (src:build-package-model
-                   (loop for (path . s) in entries
-                         when (summary-package-text s) collect (package-source path s)))))
+           (model (entries-package-model entries)))
       (when keep
         (bt2:with-lock-held ((index-lock index))
           (let ((others (remove key (index-models index) :key #'first :test #'string=)))
@@ -648,10 +655,9 @@ time (it takes about 25 times its size), and GATE can stop the search."
     (values (nreverse skipped) left)))
 
 (defun indentation-sources (entries)
-  "What learning indentation reads of ENTRIES: the package forms, and the heads
-of the &body macros."
+  "What learning indentation reads of ENTRIES besides their packages
+(ENTRIES-PACKAGE-MODEL): the heads of the &body macros."
   (loop for (path . s) in entries
-        when (summary-package-text s) collect (package-source path s)
         when (summary-macro-p s)
           append (handler-case (let ((source (macro-source path s))) (and source (list source)))
                    (error () '()))))
